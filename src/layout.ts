@@ -15,7 +15,7 @@ export interface BitField {
 
 /** The packed layouts, which the library may move in any release and so describes itself. */
 export interface Layout {
-  readonly cell: Readonly<Record<"tag" | "codepoint" | "paletteIndex" | "red" | "green" | "blue" | "styleId" | "wide", BitField>>;
+  readonly cell: Readonly<Record<"tag" | "codepoint" | "paletteIndex" | "red" | "green" | "blue" | "styleId" | "wide" | "protected" | "semanticContent", BitField>>;
   /** In the order of the style bits of `Row.data`: bit 0 is the first. */
   readonly styleFlags: readonly BitField[];
   readonly underline: BitField;
@@ -61,6 +61,8 @@ export function parseLayout(json: string): Layout {
       blue: content("BG_COLOR_RGB", "b"),
       styleId: field(cell["style_id"], 0, "GhosttyCell style_id"),
       wide: field(cell["wide"], 0, "GhosttyCell wide"),
+      protected: field(cell["protected"], 0, "GhosttyCell protected"),
+      semanticContent: field(cell["semantic_content"], 0, "GhosttyCell semantic_content"),
     },
     styleFlags: STYLE_FLAGS.map((name) => field(style[name], 0, `GhosttyStyleFlags ${name}`)),
     underline: field(style["underline"], 0, "GhosttyStyleFlags underline"),

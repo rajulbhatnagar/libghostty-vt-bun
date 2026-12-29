@@ -11,6 +11,7 @@
   "cpu": ["x64"],
   "scripts": {
     "build:library": "bun scripts/build-library.ts",
+    "fetch:wasm": "bun scripts/fetch-wasm.ts",
     "generate": "bun scripts/generate.ts",
     "check:generated": "bun scripts/generate.ts --check",
     "compare": "bun scripts/compare.ts",

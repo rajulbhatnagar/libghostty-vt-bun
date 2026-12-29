@@ -54,18 +54,26 @@ export async function withFolder<T>(name: string, use: (folder: string) => T | P
   }
 }
 
-/** Downloads, checks, and unpacks the source into `folder`, with its dependencies if wanted. Returns the source's own folder. */
-export async function fetchSource(version: string, folder: string, withDependencies = false): Promise<string> {
+/** Checks the signature on a release's checksums. Returns how to download one of its files, checked against them. */
+export async function openRelease(version: string): Promise<(file: string) => Promise<Buffer>> {
   const site = `https://release.files.ghostty.org/libghostty-vt/${version}/`;
-  const source = `libghostty-vt-${version}`;
   const sums = await download(`${site}SHA256SUMS`);
   checkSignature(sums, (await download(`${site}SHA256SUMS.minisig`)).toString());
-  for (const name of withDependencies ? [source, `${source}-deps`] : [source]) {
-    const file = `${name}.tar.gz`;
+  return async (file) => {
     const content = await download(site + file);
     const expected = sums.toString().split("\n").find((line) => line.endsWith(`  ${file}`))?.slice(0, 64);
     if (createHash("sha256").update(content).digest("hex") !== expected) fail(`${file} does not match its checksum`);
-    writeFileSync(join(folder, file), content);
+    return content;
+  };
+}
+
+/** Downloads, checks, and unpacks the source into `folder`, with its dependencies if wanted. Returns the source's own folder. */
+export async function fetchSource(version: string, folder: string, withDependencies = false): Promise<string> {
+  const source = `libghostty-vt-${version}`;
+  const get = await openRelease(version);
+  for (const name of withDependencies ? [source, `${source}-deps`] : [source]) {
+    const file = `${name}.tar.gz`;
+    writeFileSync(join(folder, file), await get(file));
     run(["tar", "xzmf", file, "--no-same-owner"], folder);
   }
   console.error("signature and checksums good");

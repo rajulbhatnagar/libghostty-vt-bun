@@ -1,6 +1,6 @@
 import { Result } from "./generated.ts";
 
-/** What went wrong. The first seven are the library's own errors, the last three belong to these bindings. */
+/** What went wrong. The first seven are the library's own errors, the last four belong to these bindings. */
 export type ErrorCode =
   | "OutOfMemory"
   | "InvalidValue"
@@ -13,6 +13,8 @@ export type ErrorCode =
   | "Closed"
   /** The terminal was changed from inside its own callback. */
   | "InCallback"
+  /** A `GridRef` was used after its terminal changed. */
+  | "Stale"
   /** The native library is missing, or is not one these bindings can use. */
   | "Library";
 
