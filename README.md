@@ -2,14 +2,16 @@
 
 Unofficial [Bun](https://bun.com) bindings for [libghostty-vt](https://lib.ghostty.org/vt/), the terminal library from the [Ghostty](https://ghostty.org) project. Not affiliated with or endorsed by Ghostty.
 
-**Early work, not published.** It runs on Linux x64 only, and you build the native library yourself. What works now:
+**Early work, not published.** You build the native library yourself, for now. What works:
 
 - `Terminal`: feed it a program's output, answer the program, scroll through the history, and read its title, cursor, modes, and colours
 - `RenderState`: read the screen as rows and cells, with text, colours, and styles, and see which rows changed
 - `GridRef`: look at one cell anywhere, history included
 - `Formatter`, `text()`, and `vt()`: export as text, escape sequences, or HTML
 
-Not there yet: keys, mouse, paste, selection, search, and other platforms. [The plan](docs/PLAN.md) has the order.
+Not there yet: keys, mouse, paste, selection, and search. [The plan](docs/PLAN.md) has the order.
+
+**Platforms:** Mac, Linux with glibc or musl, and Windows, each on x64 and arm64. A platform counts as supported once every test passes on it, and [the latest runs](https://github.com/rajulbhatnagar/libghostty-vt-bun/actions/workflows/test.yml) show that for each.
 
 ## Use
 
@@ -80,7 +82,7 @@ You need [Bun](https://bun.com) 1.5 and [Zig](https://ziglang.org/download/) 0.1
 
 ```sh
 bun install
-bun run build:library      # or: bun run build:library /path/to/zig
+bun run build:library      # or: bun run build:library --zig /path/to/zig
 bun run fetch:wasm         # the tests compare with it
 bun run test               # every test, with the JIT and compiled ahead of time
 bun run check              # types only
@@ -88,7 +90,19 @@ bun run check:generated    # src/generated.ts is what the library's source gives
 bun test/bench.ts          # speed
 ```
 
-`build:library` downloads the libghostty-vt 1.1.0 source, checks its signature, and builds two files in `prebuilds/linux-x64/` in about 3 minutes: the library, and a 2 KB helper from [native/helper.c](native/helper.c). Bun cannot pass a C struct by value, and the helper does that for two functions. With `--helper` it builds only that, in seconds. Neither file is in git.
+`build:library` makes two files in `prebuilds/<platform>/`: the library, and a small helper from [native/helper.c](native/helper.c). Bun cannot pass a C struct by value, and the helper does that for two functions. The library is built from the libghostty-vt 1.1.0 source in about 3 minutes, after a check of its signature. For Windows it is the official file from the same signed release. None of these files is in git.
+
+Without a name it builds for the machine it runs on, and one machine can build for all of them:
+
+```sh
+bun run build:library darwin-arm64 win32-x64   # or: all
+bun run build:library --helper                 # only the helper, in seconds
+bun run check:library                          # compares all files with native/checksums.txt
+```
+
+The names are `darwin-arm64`, `darwin-x64`, `linux-arm64`, `linux-x64`, `linux-arm64-musl`, `linux-x64-musl`, `win32-arm64`, and `win32-x64`. [native/checksums.txt](native/checksums.txt) has the checksum of every file. Zig 0.17.0 on Linux x64 gives exactly those.
+
+[The workflow](.github/workflows/test.yml) builds all of them and runs every test on each platform.
 
 The tests replay [recordings](test/recordings) of a shell, `less`, `vim`, and `tmux`, and compare every cell with the official WebAssembly build of the library. `fetch:wasm` downloads that and checks its signature. `bun scripts/record.ts` makes new recordings.
 
@@ -104,17 +118,11 @@ If only additions show, set `VERSION` in `scripts/source.ts`, mark any new funct
 
 ## In a compiled program
 
-`bun compile` puts the library and its helper inside your program if you import them by fixed paths. Load them before anything else:
+`bun compile` and `bun build --compile` put the library and its helper inside your program. There is nothing to add: import these bindings and compile. The program holds the files of the system and processor it is compiled for. On Linux it holds those for glibc and for musl, about 2.5 MB more, and picks the right ones when it starts.
 
-```ts
-import library from "./prebuilds/linux-x64/libghostty-vt.so" with { type: "file" };
-import helper from "./prebuilds/linux-x64/libghostty-vt-helper.so" with { type: "file" };
-import { loadLibrary } from "libghostty-vt-bun";
+While you work in this repository, a program can only hold what you have built. On Linux, `bun build --compile` stops unless both `linux-x64` and `linux-x64-musl` are there (or both for arm64).
 
-loadLibrary(library, helper);
-```
-
-[test/program.ts](test/program.ts) is a whole example.
+To use a library of your own, call `loadLibrary(path)` before anything else.
 
 ## More
 

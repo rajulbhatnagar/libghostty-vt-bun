@@ -1,8 +1,9 @@
 import { dlopen, type Pointer } from "bun:ffi";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { GhosttyError } from "./error.ts";
 import { FIRST, FIRST_BY_VALUE, MAJOR, MINOR } from "./generated.ts";
 import { parseLayout } from "./layout.ts";
+import { nativeFile, nativeFiles } from "./platform.ts";
 
 // Looked up alone, before anything an older library might lack.
 const ABOUT = { ghostty_version: FIRST.ghostty_version, ghostty_type_json: FIRST.ghostty_type_json } as const;
@@ -17,7 +18,7 @@ function openHelper(path: string) {
   try {
     return dlopen(path, HELPER).symbols;
   } catch (cause) {
-    throw new GhosttyError("Library", `cannot load the helper of these bindings from ${path}. A compiled program must embed it, and give its path to loadLibrary`, { cause });
+    throw new GhosttyError("Library", `cannot load the helper of these bindings from ${path}. See the README for how to build it`, { cause });
   }
 }
 
@@ -63,26 +64,23 @@ let loaded: Library | undefined;
 
 /**
  * Loads the native library from `path` and the small helper of these bindings from `helper`. Either defaults to
- * the file in this package's `prebuilds` folder.
+ * the file that comes with these bindings, also inside a compiled program.
  *
- * Only needed when they are somewhere else, as they are inside a compiled program. Otherwise the first
- * `Terminal` or `RenderState` loads them. One process uses one library: a second path throws.
+ * Only needed for a library of your own. Otherwise the first `Terminal` or `RenderState` loads them. One process
+ * uses one library: a second path throws.
  */
 export function loadLibrary(path?: string, helper?: string): void {
   if (loaded === undefined) {
-    loaded = open(resolve(path ?? bundled("libghostty-vt.so")), resolve(helper ?? bundled("libghostty-vt-helper.so")));
+    const files = path === undefined && helper === undefined ? nativeFiles() : {
+      library: path === undefined ? nativeFile("library") : resolve(path),
+      helper: helper === undefined ? nativeFile("helper") : resolve(helper),
+    };
+    loaded = open(files.library, files.helper);
     return;
   }
   for (const [wanted, used] of [[path, loaded.path], [helper, loaded.helperPath]] as const) {
-    if (wanted !== undefined && resolve(wanted) !== used) throw new GhosttyError("Library", `libghostty-vt is already loaded, with ${used}`);
+    if (wanted !== undefined && resolve(wanted) !== resolve(used)) throw new GhosttyError("Library", `libghostty-vt is already loaded, with ${used}`);
   }
-}
-
-function bundled(name: string): string {
-  if (process.platform !== "linux" || process.arch !== "x64") {
-    throw new GhosttyError("Library", `no library for ${process.platform} ${process.arch} yet, only for linux x64`);
-  }
-  return join(import.meta.dir, "..", "prebuilds", "linux-x64", name);
 }
 
 /** The library, loaded on first use. */

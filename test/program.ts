@@ -1,9 +1,7 @@
-// A whole program with the library and its helper inside it, for `bun compile`. Prints a screen, then where the library came from.
-import library from "../prebuilds/linux-x64/libghostty-vt.so" with { type: "file" };
-import helper from "../prebuilds/linux-x64/libghostty-vt-helper.so" with { type: "file" };
-import { Formatter, loadLibrary, RenderState, Terminal } from "../src/index.ts";
+// A whole program, to run as it is, bundled, or compiled. Prints a screen, then where the library and its helper came from.
+import { Formatter, RenderState, Terminal } from "../src/index.ts";
+import { native } from "../src/library.ts";
 
-loadLibrary(library, helper);
 using terminal = new Terminal(20, 2);
 using state = new RenderState();
 let bells = 0;
@@ -26,4 +24,6 @@ try {
 } catch {
   aot = true;
 }
-console.log(JSON.stringify({ aot, embedded: library.startsWith("/$bunfs/") && helper.startsWith("/$bunfs/") }));
+// The folder of files inside a compiled program. On Windows it is on a drive that does not exist.
+const embedded = [native().path, native().helperPath].map((path) => /^(\/\$bunfs\/|B:[\\/]~BUN[\\/])/.test(path));
+console.log(JSON.stringify({ aot, embedded }));

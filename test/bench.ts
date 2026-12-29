@@ -1,10 +1,9 @@
 // Times reading and exporting a full 120x40 screen. Run it both ways:
 //   bun test/bench.ts
-//   bun compile --outfile=build/bench test/bench.ts && build/bench prebuilds/linux-x64/libghostty-vt.so prebuilds/linux-x64/libghostty-vt-helper.so
-import { Formatter, loadLibrary, RenderState, Terminal, type Snapshot } from "../src/index.ts";
+//   bun compile --outfile=build/bench test/bench.ts && build/bench
+import { Formatter, RenderState, Terminal, type Snapshot } from "../src/index.ts";
 
 const COLS = 120, ROWS = 40;
-if (process.argv[2] !== undefined) loadLibrary(process.argv[2], process.argv[3]);
 let sink = 0;
 
 /** The median time of `run` in microseconds, after a warm-up. `before` runs untimed. */

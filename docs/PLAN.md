@@ -27,7 +27,7 @@ It does not change the public interface, but it settles it: nothing that reads a
 
 **Before publishing:** ask about the name (section 10). The licence is settled: MIT.
 
-**Done so far:** steps 1 to 3, on Linux x64. What building them changed in this plan is marked "step 1", "step 2", or "step 3" below.
+**Done so far:** steps 1 to 4. All tests pass on all eight platforms. What building them changed in this plan is marked with the step, such as "step 1", below.
 
 ## Choices for the owner
 
@@ -193,12 +193,13 @@ A frame at 60 Hz is 16,700 us. The slowest case found was a screen full of famil
 |---|---|---|
 | Linux x64, arm64 (glibc 2.17+ and musl) | Our build. No official file exists | Our build |
 | Mac arm64, Intel | Our build. The official file is static, and Bun needs a dynamic one | Our build |
-| Windows x64, arm64 | Official DLL, checked against the signed checksums (2.7 and 2.2 MB). Upstream never runs the arm64 one | Our build |
+| Windows x64, arm64 | Official DLL, checked against the signed checksums (2.7 and 2.2 MB). Upstream never runs the arm64 one. Our workflow does | Our build |
 
-- **Building:** Zig 0.17 on this one Linux machine built all four Linux files, both Mac files and Windows x64, 1.9 to 2.5 MB and about 3 minutes each. The helper built for all eight. Only Linux x64 (glibc) was loaded, so step 4 starts by loading the Mac arm64 file on a real Mac.
+- **Building:** `scripts/build-library.ts` makes every file on one Linux machine with Zig 0.17, 1.9 to 2.7 MB each and about 3 minutes for each library built from source. The same source and Zig give the same bytes, so `native/checksums.txt` records them and the workflow checks them (step 4).
 - **Trust:** check the source's signature before building, and publish our own checksums.
-- **Finding it:** a path from the caller, then the bundled file, then a clear error. No download at install.
-- **Compiled programs:** library and helper both load when embedded, with the JIT and under AOT (Linux x64). They must be imported by fixed paths, so each platform gets its own import. `bun compile` builds only for the machine it runs on.
+- **Finding it:** a path from the caller, then the file that comes with the package, then a clear error. No download at install.
+- **Compiled programs:** both files are embedded without any step by the user (step 4). They must be imported by fixed paths, so each platform has a module of its own, `src/platforms/<name>.ts`, that imports its two files. The bundler drops the branches of other systems and processors. It cannot tell glibc from musl, so a Linux program carries both, about 2.5 MB more, and picks one when it starts. `bun compile` builds only for the machine it runs on. `bun build --compile` can build for others, and then embeds the files of its target.
+- **glibc or musl:** Bun's own process report names the glibc version it runs with. None means musl (step 4).
 - **Types:** ship JavaScript with declarations. AOT type-checks TypeScript, and an error in our source would stop a user's build.
 
 ## 8. Tests and automation
@@ -210,7 +211,7 @@ A frame at 60 Hz is 16,700 us. The slowest case found was a screen full of famil
 - **Dropped: xterm.js (step 3).** It is another engine, so a difference would say something about Ghostty's engine, not about these bindings. The WebAssembly file finds every bindings bug it could.
 - **Memory and misuse:** thousands of terminals with callbacks, closed and forgotten. Each mistake in section 5 runs in its own process and must throw, not crash.
 
-GitHub runners cover all of it: `ubuntu-24.04`, `ubuntu-24.04-arm`, `macos-15`, `macos-15-intel`, `windows-2025`, `windows-11-arm`, with Alpine containers for musl. Private repositories pay once the included minutes run out, so run Mac and Windows only for releases until it is public.
+GitHub runners cover all of it: `ubuntu-24.04`, `ubuntu-24.04-arm`, `macos-15`, `macos-15-intel`, `windows-2025`, `windows-11-arm`, with Alpine containers for musl. These are standard runners, free for a public repository. [The workflow](../.github/workflows/test.yml) builds every file on Linux, then runs the same tests on each platform. It has read-only permissions, no secrets, and every action pinned to a commit (step 4).
 
 ## 9. Packaging and versions
 
@@ -231,7 +232,7 @@ Sizes are rough lines with tests, not counting generated code.
 | 1 | **Done.** Linux x64, by hand: `Terminal` and `RenderState`: create, write, read cells, bell, free | Passes with the JIT and AOT. Misuse throws. 5,000 cycles do not grow memory | 600 planned, 1,600 as built |
 | 2 | **Done.** Generator replaces the hand-written tables | Step 1 still passes. 1.0.2 to 1.1.0 shows only additions | 500 planned, 800 as built |
 | 3 | **Done.** Rest of the first release, with the helper | Every cell matches WebAssembly on recorded programs, and the round trip passes. Stale references throw | 1,000 planned, 2,800 as built |
-| 4 | Other platforms, Mac arm64 first | Same tests on all eight, and a compiled program runs on each | 700 |
+| 4 | **Done.** Other platforms, Mac arm64 first | Same tests on all eight, and a compiled program runs on each | 700 planned, 500 as built |
 | 5 | Automation and packaging, nothing published | The package installs and works on a clean machine | 300 |
 | 6 | Settle section 10, then publish 0.1.0 | The library's notices ship with its files, name question asked, and the owner publishes | - |
 | 7 | Keys, mouse, paste, selection, search | A test drives `vim` using only this package | 900 |
