@@ -55,6 +55,14 @@ The interface follows [libghostty-rs](https://github.com/uzaaft/libghostty-rs) 0
 | `snapshot`, `osc`, `sgr`, `kitty`, `unicode`, `color` | The same names | When someone asks |
 | `alloc`, `get_multi` | None | Never |
 
+**In the first release, but not used so far (step 3):** `cell_get`, because cells are decoded here from the bits they are packed in, `render_state_set`, which sets a dirty mark that `clean()` handles and rows to read beyond the screen, and `build_info`.
+
+**Values of a terminal that are not bound yet:** the ones that need keys, mouse, or selection wait for the second release: Kitty keyboard flags, mouse shape, selection, cursor style defaults. Kitty images, clipboard limits, memory use, and checksum reports wait for a user.
+
+**Left out of `snapshot.cursor`:** `passwordInput`. The library only repeats what the program around it has told it, and version 1.1.0 has no call to tell it, so it would always be false.
+
+**Names that differ from libghostty-rs:** `Mode` also has `WIN32_INPUT`. `Formatter` has no selection until selections are bound. `gridRef(point)` takes `{ space, x, y }` in one object. `scrollViewport` takes `"top"`, `"bottom"`, `{ delta }`, `{ row }`, or `{ deltaPrompt }`.
+
 Snapshots, rows and cells are copies that never change, so they are safe to keep. In Rust a row is valid until the next `update()`.
 
 ## Structs

@@ -1,10 +1,10 @@
 // Every mistake runs in a process of its own, because the failure to look for is the process ending.
-// Usage: misuse.ts <library> <case>. Prints what the case came to.
+// Usage: misuse.ts <library> <helper> <case>. Prints what the case came to.
 import { dlopen, ptr, type Pointer } from "bun:ffi";
-import { GhosttyError, loadLibrary, RenderState, Terminal } from "../src/index.ts";
+import { Formatter, GhosttyError, loadLibrary, Mode, RenderState, Terminal, type GridRef, type Point, type Rgb, type ScrollViewport } from "../src/index.ts";
 import { native, type Library } from "../src/library.ts";
 
-const [library, name] = process.argv.slice(-2) as [string, string];
+const [library, helper, name] = process.argv.slice(-3) as [string, string, string];
 
 function attempt(run: () => unknown): string {
   try {
@@ -45,7 +45,129 @@ function shrinkDuringWrite(size: number, shrink: (buffer: ArrayBuffer) => unknow
   return `${bytes.length} left, screen ${firstLine(terminal)}`;
 }
 
+const COLOR: Rgb = { r: 1, g: 2, b: 3 };
+const ACTIVE: Point = { space: "active", x: 0, y: 0 };
+
+/** Everything that changes a terminal. */
+const changes = (terminal: Terminal): (() => unknown)[] => [
+  () => terminal.vtWrite("x"), () => terminal.resize(5, 5), () => terminal.reset(), () => terminal.scrollViewport("top"),
+  () => terminal.onBell(null), () => terminal.onPtyWrite(null), () => terminal.onTitleChanged(null), () => terminal.onSize(null),
+  () => terminal.setMode(Mode.INSERT, true), () => terminal.setDefaultMode(Mode.INSERT, true),
+  () => { terminal.title = "x"; }, () => { terminal.scrollbackMaxBytes = 1; }, () => { terminal.scrollbackMaxLines = 1; },
+  () => { terminal.defaultFgColor = COLOR; }, () => { terminal.pwd = "x"; },
+];
+
+const PROPERTIES = [
+  "cols", "rows", "widthPx", "heightPx", "cursorX", "cursorY", "isCursorVisible", "isCursorPendingWrap", "isCursorAtPrompt", "activeScreen",
+  "isMouseTracking", "title", "pwd", "totalRows", "scrollbackRows", "scrollbackMaxBytes", "scrollbackMaxLines", "scrollbar", "viewportActive",
+  "isVtGround", "didVtProcessingError", "fgColor", "colorPalette",
+] as const satisfies readonly (keyof Terminal)[];
+
+const parts = (ref: GridRef): (() => unknown)[] => [() => ref.cell, () => ref.row, () => ref.style, () => ref.text, () => ref.hyperlinkUri];
+
 const cases: Record<string, () => string> = {
+  "everything after close": () => {
+    const terminal = open();
+    terminal.close();
+    return [
+      ...changes(terminal), ...PROPERTIES.map((name) => () => terminal[name]),
+      () => terminal.text(), () => terminal.vt(), () => terminal.gridRef(ACTIVE), () => new Formatter(terminal),
+    ].map(attempt).join();
+  },
+  "changes in every callback": () => {
+    const terminal = open(), results: string[] = [];
+    const tryAll = (from: Terminal): void => { results.push(...changes(from).map(attempt)); };
+    terminal.onBell(tryAll);
+    terminal.onTitleChanged(tryAll);
+    terminal.onPtyWrite(tryAll);
+    terminal.onSize((from) => { tryAll(from); return null; });
+    terminal.vtWrite("\x07\x1b]2;x\x07\x1b[6n\x1b[18t");
+    return results.join();
+  },
+  "stale references": () => {
+    const terminal = open("text"), ref = terminal.gridRef(ACTIVE);
+    terminal.vtWrite("more");
+    const stale = parts(ref).map(attempt), last = terminal.gridRef(ACTIVE);
+    terminal.close();
+    return [...stale, attempt(() => last.cell)].join();
+  },
+  "reference to freed history": () => {
+    const terminal = open();
+    terminal.scrollbackMaxBytes = null;
+    terminal.vtWrite("\x1b[1mline\r\n".repeat(50_000));
+    const ref = terminal.gridRef({ space: "screen", x: 0, y: 0 });
+    terminal.scrollbackMaxBytes = 0;
+    return `${[...new Set(parts(ref).map(attempt))].join()}, after the library freed its memory`;
+  },
+  "reference kept from one callback to the next": () => {
+    const terminal = open("l"), results: string[] = [];
+    let kept: GridRef | undefined;
+    terminal.onBell((from) => {
+      if (kept !== undefined) results.push(attempt(() => kept!.cell));
+      kept = from.gridRef(ACTIVE);
+      if (results.length === 0) results.push(kept.text);
+    });
+    terminal.vtWrite(`\x07${"line\r\n".repeat(1000)}\x07`);
+    results.push(attempt(() => kept!.cell), attempt(() => terminal.gridRef(ACTIVE).cell));
+    return results.join();
+  },
+  "bad points": () => {
+    const terminal = open();
+    const points: unknown[] = [
+      null, undefined, 5, {}, { space: "active", x: 0 }, { space: "nowhere", x: 0, y: 0 }, { space: "active", x: -1, y: 0 }, { space: "active", x: 0.5, y: 0 },
+      { space: "active", x: 65536, y: 0 }, { space: "active", x: 20, y: 0 }, { space: "active", x: 0, y: 2 }, { space: "screen", x: 0, y: 0xffffffff },
+    ];
+    return points.map((point) => attempt(() => terminal.gridRef(point as Point).cell)).join();
+  },
+  "bad scrolling": () => {
+    const terminal = open();
+    const all: unknown[] = [undefined, null, "up", {}, { delta: 0.5 }, { delta: Infinity }, { row: -1 }, { delta: 1, row: 1 }, { deltaPrompt: "1" }];
+    return all.map((to) => attempt(() => terminal.scrollViewport(to as ScrollViewport))).join();
+  },
+  "bad values": () => {
+    const terminal = open(), wrong = (value: unknown) => value as never;
+    return [
+      () => { terminal.scrollbackMaxBytes = -1; }, () => { terminal.scrollbackMaxBytes = wrong("5"); }, () => { terminal.scrollbackMaxLines = 1.5; }, () => { terminal.scrollbackMaxLines = wrong(undefined); },
+      () => { terminal.title = wrong(5); }, () => { terminal.title = wrong(null); }, () => { terminal.pwd = wrong({}); },
+      () => { terminal.defaultFgColor = wrong(undefined); }, () => { terminal.defaultFgColor = { r: 256, g: 0, b: 0 }; }, () => { terminal.defaultBgColor = { r: 0, g: -1, b: 0 }; }, () => { terminal.defaultCursorColor = wrong({ r: 0, g: 0 }); }, () => { terminal.defaultBgColor = wrong("#fff"); },
+      () => { terminal.defaultColorPalette = []; }, () => { terminal.defaultColorPalette = Array(255).fill(COLOR); }, () => { terminal.defaultColorPalette = Array(256); }, () => { terminal.defaultColorPalette = wrong(null); },
+      () => terminal.mode(wrong(undefined)), () => terminal.mode(wrong(70_000)), () => terminal.mode(wrong(4321)), () => terminal.setMode(wrong(4321), true), () => terminal.setMode(Mode.INSERT, wrong(1)), () => terminal.setDefaultMode(Mode.ALT_SCREEN, true),
+      () => terminal.onPtyWrite(wrong("x")), () => terminal.onSize(wrong(5)),
+    ].map(attempt).join();
+  },
+  "bad answers to a size query": () => {
+    const terminal = open();
+    return [5, { rows: 1 }, { rows: 1, columns: 70_000, cellWidth: 1, cellHeight: 1 }, undefined].map((size) => {
+      terminal.onSize(() => size as never);
+      return attempt(() => terminal.vtWrite("\x1b[18t"));
+    }).join();
+  },
+  "values that close the terminal while they are read": () => {
+    const closing = (use: (terminal: Terminal, close: () => number) => unknown): string => {
+      const terminal = open();
+      return attempt(() => use(terminal, () => { terminal.close(); return 0; }));
+    };
+    return [
+      closing((terminal, close) => terminal.gridRef({ space: "active", x: 0, get y() { return close(); } })),
+      closing((terminal, close) => terminal.scrollViewport({ get delta() { return close(); } })),
+      closing((terminal, close) => { terminal.defaultFgColor = { r: 0, g: 0, get b() { return close(); } }; }),
+      closing((terminal, close) => { terminal.defaultColorPalette = Array(256).fill({ r: 0, g: 0, get b() { return close(); } }); }),
+    ].join();
+  },
+  "formatter misuse": () => {
+    const terminal = open("text"), closed = new Formatter(terminal), orphan = new Formatter(terminal), formatter = new Formatter(open());
+    closed.close();
+    const results = [() => closed.format(), () => { closed.emit = "vt"; }, () => { closed.extras = 0; }, () => closed.close()].map(attempt);
+    terminal.close();
+    results.push(attempt(() => orphan.format()));
+    orphan.close();
+    const wrong = [
+      () => { formatter.emit = "toString" as never; }, () => { formatter.trim = 1 as never; }, () => { formatter.unwrap = null as never; },
+      () => { formatter.extras = 4096; }, () => new Formatter({} as Terminal),
+    ];
+    return [...results, ...wrong.map(attempt)].join();
+  },
+  "a second library or helper": () => [() => loadLibrary("/other.so"), () => loadLibrary(undefined, "/other.so"), () => loadLibrary(library, helper)].map(attempt).join(),
   "use after close": () => {
     const terminal = open();
     terminal.close();
@@ -107,7 +229,7 @@ const megabytes = () => Math.round(process.memoryUsage.rss() / 1024 / 1024);
 const settle = async () => { for (let i = 0; i < 5; i++) { Bun.gc(true); await Bun.sleep(5); } };
 
 /** Counts the calls to one of the library's free functions from here on. */
-function countCalls(name: "ghostty_terminal_free" | "ghostty_render_state_free"): () => number {
+function countCalls(name: "ghostty_terminal_free" | "ghostty_render_state_free" | "ghostty_formatter_free"): () => number {
   const library = native() as { symbols: Library["symbols"] };
   const { symbols } = library;
   let calls = 0;
@@ -134,10 +256,14 @@ const longCases: Record<string, () => Promise<string>> = {
     using state = new RenderState();
     let rung = 0;
     terminal.onBell(() => rung++);
-    terminal.vtWrite(`\x1b[31mline ${i}\x07\r\n`.repeat(30));
+    terminal.onPtyWrite(() => {});
+    terminal.vtWrite(`\x1b[6n\x1b[31mline ${i}\x07\r\n`.repeat(30));
     const snapshot = state.update(terminal);
     if (rung !== 30 || snapshot.rows[0]!.cell(0).text !== "l") throw new Error("wrong result");
     snapshot.clean();
+    using formatter = new Formatter(terminal);
+    terminal.scrollViewport("top");
+    if (!formatter.format().startsWith("line") || terminal.gridRef(ACTIVE).cell.fgColor === null || terminal.vt() === "") throw new Error("wrong result");
   }),
   "5000 forgotten": async () => {
     const freed = countCalls("ghostty_terminal_free");
@@ -146,6 +272,15 @@ const longCases: Record<string, () => Promise<string>> = {
       terminal.onBell(() => terminal.resize(1, 1)); // Refers to its own terminal.
       terminal.vtWrite("some text\r\n".repeat(30));
       state.update(terminal);
+    });
+    return JSON.stringify({ ...JSON.parse(result), freed: freed() });
+  },
+  "3000 forgotten formatters": async () => {
+    const freed = countCalls("ghostty_formatter_free");
+    const shared = open("shared");
+    const result = await memory(3000, (i) => {
+      const terminal = i % 2 === 0 ? shared : new Terminal(80, 24);
+      if (new Formatter(terminal).format() === "never") throw new Error("wrong result");
     });
     return JSON.stringify({ ...JSON.parse(result), freed: freed() });
   },
@@ -161,5 +296,5 @@ const longCases: Record<string, () => Promise<string>> = {
   },
 };
 
-loadLibrary(library);
+loadLibrary(library, helper);
 console.log(await (cases[name] ?? longCases[name])!());
