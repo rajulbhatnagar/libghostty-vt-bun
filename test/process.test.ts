@@ -8,7 +8,17 @@ const { library, helper } = nativeFiles();
 const allBuilt = Object.entries(PLATFORMS).every(([platform, files]) => Object.values(files).every((file) => existsSync(join(import.meta.dir, "..", "prebuilds", platform, file))));
 const misuse = join(import.meta.dir, "misuse.ts");
 const work = mkdtempSync(join(tmpdir(), "libghostty-vt-bun-"));
-afterAll(() => rmSync(work, { recursive: true, force: true }));
+afterAll(async () => {
+  // Windows can keep a program's files and folder in use for a moment after the program has ended.
+  for (let tries = 1; ; tries++) {
+    try {
+      return rmSync(work, { recursive: true, force: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EBUSY" || tries === 100) throw error;
+      await Bun.sleep(100);
+    }
+  }
+}, 30_000);
 
 function run(command: string[]): { code: number | null; signal: string | number | undefined; out: string } {
   const result = Bun.spawnSync(command, { cwd: work, stdout: "pipe", stderr: "pipe" });
