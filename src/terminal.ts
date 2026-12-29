@@ -1,11 +1,16 @@
-import { JSCallback, toArrayBuffer, type Pointer } from "bun:ffi";
+import { JSCallback, ptr, toArrayBuffer, type Pointer } from "bun:ffi";
 import type { Rgb } from "./cell.ts";
-import { check, checkInteger, GhosttyError } from "./error.ts";
+import { check, checkFlag, checkInteger, GhosttyError } from "./error.ts";
+import { CURSOR_STYLES, type CursorStyle } from "./cursor.ts";
+import { writeDeviceAttributes, type DeviceAttributes } from "./device.ts";
 import { Extras, formatScreen } from "./formatter.ts";
 import * as c from "./generated.ts";
-import { GridRef, type GridCell, type Point } from "./grid.ts";
+import { GridRef, locate, pointFromGridRef, readPoint, TrackedGridRef, type Coordinate, type GridCell, type Point } from "./grid.ts";
 import { native, slot, takeHandle } from "./library.ts";
 import { Mode } from "./mode.ts";
+import { SHAPES, type Shape } from "./mouse.ts";
+import * as selecting from "./selection.ts";
+import type { Selection, SelectLineOptions, SelectWordOptions } from "./selection.ts";
 import { copyBytes, encode } from "./text.ts";
 import * as values from "./values.ts";
 
@@ -27,9 +32,9 @@ function fixed(text: string): Uint8Array {
   copy.set(bytes);
   return copy;
 }
-// What the library's own reset leaves as it was: a sequence or a character cut off in the middle, which CAN ends, and
-// the text, background, and cursor colors that the program chose (OSC 110 to 112).
-const CANCEL = fixed("\x18"), RESET_COLORS = fixed("\x1b]110\x1b\\\x1b]111\x1b\\\x1b]112\x1b\\");
+// What the library's own reset leaves as it was: a sequence or a character cut off in the middle, which CAN ends, the
+// text, background, and cursor colors that the program chose (OSC 110 to 112), and the pointer it asked for (OSC 22).
+const CANCEL = fixed("\x18"), RESET_CHOICES = fixed("\x1b]110\x1b\\\x1b]111\x1b\\\x1b]112\x1b\\\x1b]22;text\x1b\\");
 
 /** The modes that switch to the alternate screen when a program sets them. */
 const SCREEN_MODES = [Mode.ALT_SCREEN_LEGACY, Mode.ALT_SCREEN, Mode.ALT_SCREEN_SAVE] as const;
@@ -52,12 +57,28 @@ export interface Scrollbar {
   readonly len: number;
 }
 
+/** What a program is told about your colors, so that it can choose fitting ones. */
+export type ColorScheme = "light" | "dark";
+
+export interface PasteOptions {
+  /** Pastes even what could run a command. `false` if left out. */
+  readonly allowUnsafe?: boolean;
+}
+
 interface Callbacks {
   bell: ((terminal: Terminal) => void) | null;
   ptyWrite: ((terminal: Terminal, data: Uint8Array) => void) | null;
   titleChanged: ((terminal: Terminal) => void) | null;
   size: ((terminal: Terminal) => SizeReportSize | null) | null;
+  pwdChanged: ((terminal: Terminal) => void) | null;
+  colorScheme: ((terminal: Terminal) => ColorScheme | null) | null;
+  deviceAttributes: ((terminal: Terminal) => DeviceAttributes | null) | null;
+  renderHold: ((terminal: Terminal, held: boolean) => void) | null;
+  reset: ((terminal: Terminal) => void) | null;
 }
+const NO_CALLBACKS: Readonly<Callbacks> = {
+  bell: null, ptyWrite: null, titleChanged: null, size: null, pwdChanged: null, colorScheme: null, deviceAttributes: null, renderHold: null, reset: null,
+};
 
 /** Runs one of the user's callbacks. An error waits for the call into the library to return, because it cannot pass through. */
 function answer<T>(otherwise: T, run: (terminal: Terminal, callbacks: Callbacks) => T): T {
@@ -81,8 +102,23 @@ const makeNative: Readonly<Record<keyof Callbacks, () => JSCallback>> = {
     answer(undefined, (terminal, { ptyWrite }) => ptyWrite?.(terminal, copyBytes(data, Number(length)))), c.CALLBACKS.TerminalWritePtyFn),
   size: () => new JSCallback((_terminal: Pointer, _userdata: Pointer, out: Pointer) =>
     answer(false, (terminal, { size }) => writeSize(out, size?.(terminal) ?? null)), c.CALLBACKS.TerminalSizeFn),
+  pwdChanged: () => new JSCallback(() => answer(undefined, (terminal, { pwdChanged }) => pwdChanged?.(terminal)), c.CALLBACKS.TerminalPwdChangedFn),
+  colorScheme: () => new JSCallback((_terminal: Pointer, _userdata: Pointer, out: Pointer) =>
+    answer(false, (terminal, { colorScheme }) => writeColorScheme(out, colorScheme?.(terminal) ?? null)), c.CALLBACKS.TerminalColorSchemeFn),
+  deviceAttributes: () => new JSCallback((_terminal: Pointer, _userdata: Pointer, out: Pointer) =>
+    answer(false, (terminal, { deviceAttributes }) => {
+      const attributes = deviceAttributes?.(terminal) ?? null;
+      if (attributes !== null) writeDeviceAttributes(new DataView(toArrayBuffer(out, 0, c.DeviceAttributes.SIZE)), attributes);
+      return attributes !== null;
+    }), c.CALLBACKS.TerminalDeviceAttributesFn),
+  renderHold: () => new JSCallback((_terminal: Pointer, _userdata: Pointer, held: boolean) =>
+    answer(undefined, (terminal, { renderHold }) => renderHold?.(terminal, held)), c.CALLBACKS.TerminalRenderHoldFn),
+  reset: () => new JSCallback(() => answer(undefined, (terminal, { reset }) => reset?.(terminal)), c.CALLBACKS.TerminalResetFn),
 };
-const OPTIONS = { bell: "BELL", ptyWrite: "WRITE_PTY", titleChanged: "TITLE_CHANGED", size: "SIZE" } as const;
+const OPTIONS = {
+  bell: "BELL", ptyWrite: "WRITE_PTY", titleChanged: "TITLE_CHANGED", size: "SIZE", pwdChanged: "PWD_CHANGED",
+  colorScheme: "COLOR_SCHEME", deviceAttributes: "DEVICE_ATTRIBUTES", renderHold: "RENDER_HOLD", reset: "RESET",
+} as const;
 const natives: Partial<Record<keyof Callbacks, JSCallback>> = {};
 
 function writeSize(out: Pointer, size: SizeReportSize | null): boolean {
@@ -101,12 +137,39 @@ function writeSize(out: Pointer, size: SizeReportSize | null): boolean {
   return true;
 }
 
-const forgotten = new FinalizationRegistry<Pointer>((handle) => native().symbols.ghostty_terminal_free(handle));
+function writeColorScheme(out: Pointer, scheme: ColorScheme | null): boolean {
+  if (scheme === null) return false;
+  if (scheme !== "light" && scheme !== "dark") throw new GhosttyError("InvalidValue", 'onColorScheme must return "light", "dark", or null');
+  new DataView(toArrayBuffer(out, 0, 4)).setInt32(0, scheme === "dark" ? c.ColorScheme.DARK : c.ColorScheme.LIGHT, true);
+  return true;
+}
+
+/** Where a terminal's handle is while it is open. What must outlive a forgotten Terminal holds this and not the Terminal. */
+export interface HandleBox {
+  handle: Pointer | null;
+}
+
+const forgotten = new FinalizationRegistry<HandleBox>(freeTerminal);
+
+function freeTerminal(box: HandleBox): void {
+  const { handle } = box;
+  box.handle = null;
+  native().symbols.ghostty_terminal_free(handle);
+}
 
 let callbacksOf: (terminal: Terminal) => Callbacks;
 let countChange: (terminal: Terminal) => void;
 /** The native handle, for the rest of this package. Throws for anything but an open Terminal. */
 export let terminalHandle: (terminal: Terminal) => Pointer;
+/**
+ * The same, for what works on the insides of the terminal without counting as a change. It throws in the terminal's own
+ * callbacks. With `changes`, it counts as one.
+ */
+export let exclusiveHandle: (terminal: Terminal, changes?: boolean) => Pointer;
+/** Throws in the terminal's own callbacks, whether or not it is closed. */
+export let checkOutside: (terminal: Terminal) => void;
+/** The handle for as long as there is one. */
+export let lastHandle: (terminal: Terminal) => HandleBox;
 /** Makes `reader` the last to read this terminal's changes. Returns whether it already was. */
 export let claimReader: (terminal: Terminal, reader: object) => boolean;
 /** Goes up whenever the terminal may have changed. */
@@ -114,7 +177,7 @@ export let changeCount: (terminal: Terminal) => number;
 
 /** A terminal: it takes the bytes a program prints and keeps the screen they produce. */
 export class Terminal {
-  #handle: Pointer | null;
+  readonly #box: HandleBox;
   /** Collected together with this object, and watched in its place: watching `this` slows its fields in compiled programs. */
   readonly #life = {};
   #inCall = false;
@@ -122,18 +185,31 @@ export class Terminal {
   #changes = 0;
   /** The modes that `vt()` always writes out. The library leaves out any that are at this terminal's own default, which the other one may not share. */
   readonly #writtenModes = new Set<Mode>([Mode.WRAPAROUND]);
-  readonly #callbacks: Callbacks = { bell: null, ptyWrite: null, titleChanged: null, size: null };
+  readonly #callbacks: Callbacks = { ...NO_CALLBACKS };
+  // The library does not give these back.
+  #cursorStyle: Exclude<CursorStyle, "blockHollow"> | null = null;
+  #cursorBlink: boolean | null = null;
 
   static {
     callbacksOf = (terminal) => terminal.#callbacks;
     countChange = (terminal) => { terminal.#changes++; };
     changeCount = (terminal) => terminal.#changes;
     terminalHandle = (terminal) => {
-      if (typeof terminal !== "object" || terminal === null || !(#handle in terminal)) {
+      if (typeof terminal !== "object" || terminal === null || !(#box in terminal)) {
         throw new GhosttyError("InvalidValue", "expected a Terminal");
       }
       return terminal.#open();
     };
+    exclusiveHandle = (terminal, changes = false) => {
+      const handle = terminalHandle(terminal);
+      checkOutside(terminal);
+      if (changes) terminal.#changes++;
+      return handle;
+    };
+    checkOutside = (terminal) => {
+      if (terminal.#inCall) throw new GhosttyError("InCallback", "a Terminal cannot be changed or closed inside its own callback, nor can what follows it");
+    };
+    lastHandle = (terminal) => terminal.#box;
     claimReader = (terminal, reader) => {
       const same = terminal.#reader === reader;
       terminal.#reader = reader;
@@ -146,8 +222,8 @@ export class Terminal {
     checkInteger(cols, 1, 0xffff, "cols");
     checkInteger(rows, 1, 0xffff, "rows");
     check(native().symbols.ghostty_terminal_new(null, slot, cols, rows), "new Terminal");
-    this.#handle = takeHandle();
-    forgotten.register(this.#life, this.#handle, this.#life);
+    this.#box = { handle: takeHandle() };
+    forgotten.register(this.#life, this.#box, this.#life);
   }
 
   /**
@@ -199,7 +275,7 @@ export class Terminal {
       const { symbols } = native();
       if (!values.getFlag(handle, "VT_GROUND")) symbols.ghostty_terminal_vt_write(handle, CANCEL, CANCEL.length);
       symbols.ghostty_terminal_reset(handle);
-      symbols.ghostty_terminal_vt_write(handle, RESET_COLORS, RESET_COLORS.length);
+      symbols.ghostty_terminal_vt_write(handle, RESET_CHOICES, RESET_CHOICES.length);
     } finally {
       this.#leave(call);
     }
@@ -234,9 +310,109 @@ export class Terminal {
    */
   onSize(callback: ((terminal: Terminal) => SizeReportSize | null) | null): void { this.#on("size", callback); }
 
+  /** Sets what happens when a program changes `pwd`. */
+  onPwdChanged(callback: ((terminal: Terminal) => void) | null): void { this.#on("pwdChanged", callback); }
+
+  /** Sets the answer to a program that asks whether your colors are light or dark. Return `null` to give none, as happens without this. */
+  onColorScheme(callback: ((terminal: Terminal) => ColorScheme | null) | null): void { this.#on("colorScheme", callback); }
+
+  /** Sets the answer to a program that asks what terminal this is. Return `null` for the library's own, as happens without this: a VT220 with colors. */
+  onDeviceAttributes(callback: ((terminal: Terminal) => DeviceAttributes | null) | null): void { this.#on("deviceAttributes", callback); }
+
+  /**
+   * Sets what happens when a program begins to draw in one go (`held` is true) and when it is done (false), with
+   * `Mode.SYNCHRONIZED_OUTPUT`. Do not draw in between, or half a picture shows. Set a time limit, because a program can
+   * fail to end it. The end comes from `reset` and `resize` too.
+   */
+  onRenderHold(callback: ((terminal: Terminal, held: boolean) => void) | null): void { this.#on("renderHold", callback); }
+
+  /** Sets what happens after a program resets the terminal (`ESC c`). The title and folder are gone then, without a call for those. */
+  onReset(callback: ((terminal: Terminal) => void) | null): void { this.#on("reset", callback); }
+
+  /**
+   * Types text into the program as a paste, in the form it asked for. The bytes go out through `onPtyWrite`, so set that first.
+   *
+   * **Text that could run a command by itself throws a `GhosttyError` with the code `"Rejected"`**, and nothing is sent. That is
+   * a line end, unless the program turned on `Mode.BRACKETED_PASTE`, and always the end marker of such a paste. Ask the
+   * person, and then use `allowUnsafe`. Control characters are sent as spaces either way.
+   *
+   * Returns whether there was anything to paste.
+   */
+  paste(data: string | Uint8Array, { allowUnsafe = false }: PasteOptions = {}): boolean {
+    checkFlag(allowUnsafe, "allowUnsafe");
+    const bytes = typeof data === "string" ? encode(data) : data;
+    if (!(bytes instanceof Uint8Array)) throw new GhosttyError("InvalidValue", "paste takes a string or a Uint8Array");
+    const copy = new Uint8Array(bytes), { ptr: at, len, SIZE } = c.String; // By its real length, whatever its `length` says.
+    // A GhosttyString and then its text, in memory that never moves. A callback may paste elsewhere, so it is not shared.
+    const input = new Uint8Array(new ArrayBuffer(Math.ceil((SIZE + copy.length + 1) / 8) * 8)), string = new BigUint64Array(input.buffer, 0, SIZE / 8);
+    input.set(copy, SIZE);
+    string[at / 8] = BigInt(ptr(input, SIZE));
+    string[len / 8] = BigInt(copy.length);
+    const handle = this.#changeable();
+    if (this.#callbacks.ptyWrite === null) throw new GhosttyError("InvalidValue", "paste sends its bytes through onPtyWrite, which is not set");
+    const pasted = new Uint32Array(new ArrayBuffer(4)), call = this.#enter(input);
+    let result;
+    try {
+      result = native().paste(handle, string, allowUnsafe, pasted);
+    } finally {
+      this.#leave(call);
+    }
+    rethrow(call);
+    if (result === c.Result.REJECTED) throw new GhosttyError("Rejected", "this text could run a command by itself. Ask first, and then paste it with { allowUnsafe: true }");
+    check(result, "paste");
+    return pasted[0] !== 0;
+  }
+
   /** One cell, history included. For a whole screen, `RenderState` is far quicker. */
   gridRef(point: Point): GridRef {
-    return new GridRef(this, point);
+    const at = readPoint(point);
+    return new GridRef(this, locate(this.#open(), at));
+  }
+
+  /** The same, but it follows its cell when the terminal changes. Close it when done. */
+  trackGridRef(point: Point): TrackedGridRef {
+    return new TrackedGridRef(this, point);
+  }
+
+  /** Where a cell is in one of the spaces, or `null` if it is not in that one. */
+  pointFromGridRef(ref: GridRef, space: Point["space"]): Coordinate | null {
+    return pointFromGridRef(this, ref, space);
+  }
+
+  /** The cells from `start` to `end`, both included, as running text or as a block. This and the next five only make a `Selection`. To show it, set `selection`. */
+  select(start: GridRef, end: GridRef, rectangle = false): Selection { return selecting.select(this, start, end, rectangle); }
+
+  /** Everything, history included, without the empty rows and spaces around it. `null` if there is nothing. */
+  selectAll(): Selection | null {
+    return selecting.readSelection(this, "selectAll", (handle, out) => native().symbols.ghostty_terminal_select_all(handle, out));
+  }
+
+  /** The line this cell is in, with all of its rows if it was too long for one. `null` if it is empty. */
+  selectLine(ref: GridRef, options: SelectLineOptions = {}): Selection | null { return selecting.selectLine(this, ref, options); }
+
+  /** The output of the command that this cell is in, in a shell that marks it (OSC 133). `null` anywhere else. */
+  selectOutput(ref: GridRef): Selection | null { return selecting.selectOutput(this, ref); }
+
+  /** The word this cell is in, or the run of characters between words. `null` for an empty cell. */
+  selectWord(ref: GridRef, options: SelectWordOptions = {}): Selection | null { return selecting.selectWord(this, ref, options); }
+
+  /** What `selectWord` gives for the first cell from `start` towards `end` that is not empty. `null` if all are. */
+  selectWordBetween(start: GridRef, end: GridRef, options: SelectWordOptions = {}): Selection | null { return selecting.selectWordBetween(this, start, end, options); }
+
+  /**
+   * What is selected. The rows of a snapshot show it. The terminal moves it along when it scrolls, so read it again when
+   * you need it. A reset drops it, and so does a switch of screens.
+   *
+   * **It stays when the text under it changes, or leaves the history, and then covers other text.** To copy what the
+   * person selected, take its `text()` at the time, or set this to `null` when output changes it.
+   */
+  get selection(): Selection | null {
+    return selecting.readSelection(this, "selection", (handle, out) => native().symbols.ghostty_terminal_get(handle, c.TerminalData.SELECTION, out));
+  }
+  /** This is a change, so it makes earlier references and selections stale, the one you give included. */
+  set selection(selection: Selection | null) {
+    const bytes = selection === null ? null : selecting.selectionBytes(selection, this);
+    values.set(this.#changeable(), "SELECTION", bytes);
   }
 
   /** The text on screen now, scrolled or not. One line for each row, without the spaces and empty rows at the end. */
@@ -333,6 +509,10 @@ export class Terminal {
   }
   /** The program wants to hear about the mouse. */
   get isMouseTracking(): boolean { return values.getFlag(this.#open(), "MOUSE_TRACKING"); }
+  /** The pointer the program wants to see (OSC 22). `"text"` at first. */
+  get mouseShape(): Shape { return SHAPES.name(values.getU32(this.#open(), "MOUSE_SHAPE"), "default"); }
+  /** Bits of `key.KittyKeyFlags`. A `key.Encoder` takes them over by itself. */
+  get kittyKeyboardFlags(): number { return values.getU8(this.#open(), "KITTY_KEYBOARD_FLAGS"); }
 
   /** Empty if the program set none. Setting it here does not call `onTitleChanged`. */
   get title(): string { return values.getString(this.#open(), "TITLE"); }
@@ -412,14 +592,35 @@ export class Terminal {
     values.set(this.#changeable(), "COLOR_PALETTE", packed);
   }
 
+  /** The cursor that a program gets when it asks for yours. `null`, the start value, is the library's own, a block. */
+  get defaultCursorStyle(): Exclude<CursorStyle, "blockHollow"> | null {
+    this.#open();
+    return this.#cursorStyle;
+  }
+  set defaultCursorStyle(style: Exclude<CursorStyle, "blockHollow"> | null) {
+    const number = style === null ? -1 : CURSOR_STYLES.indexOf(style);
+    if (style !== null && (number < 0 || (style as CursorStyle) === "blockHollow")) throw new GhosttyError("InvalidValue", `defaultCursorStyle must be "bar", "block", "underline", or null, not ${String(style)}`);
+    values.set(this.#changeable(), "DEFAULT_CURSOR_STYLE", style === null ? null : values.packInt(number));
+    this.#cursorStyle = style;
+  }
+  /** Whether that cursor blinks. `null`, the start value, is the library's own, which does not. */
+  get defaultCursorBlink(): boolean | null {
+    this.#open();
+    return this.#cursorBlink;
+  }
+  set defaultCursorBlink(blink: boolean | null) {
+    const packed = blink === null ? null : values.packInt(Number(checkFlag(blink, "defaultCursorBlink")));
+    values.set(this.#changeable(), "DEFAULT_CURSOR_BLINK", packed);
+    this.#cursorBlink = blink;
+  }
+
   /** Frees the terminal. Closing twice does nothing. */
   close(): void {
-    if (this.#handle === null) return;
-    const handle = this.#changeable();
-    this.#handle = null;
-    Object.assign(this.#callbacks, { bell: null, ptyWrite: null, titleChanged: null, size: null });
+    if (this.#box.handle === null) return;
+    this.#changeable();
+    Object.assign(this.#callbacks, NO_CALLBACKS);
     forgotten.unregister(this.#life);
-    native().symbols.ghostty_terminal_free(handle);
+    freeTerminal(this.#box);
   }
 
   [Symbol.dispose](): void {
@@ -427,13 +628,14 @@ export class Terminal {
   }
 
   #open(): Pointer {
-    if (this.#handle === null) throw new GhosttyError("Closed", "this Terminal is closed");
-    return this.#handle;
+    const { handle } = this.#box;
+    if (handle === null) throw new GhosttyError("Closed", "this Terminal is closed");
+    return handle;
   }
 
   #changeable(): Pointer {
     const handle = this.#open();
-    if (this.#inCall) throw new GhosttyError("InCallback", "a Terminal cannot be changed or closed inside its own callback");
+    checkOutside(this);
     this.#changes++;
     return handle;
   }

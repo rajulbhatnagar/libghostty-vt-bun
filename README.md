@@ -8,8 +8,10 @@ Unofficial [Bun](https://bun.com) bindings for [libghostty-vt](https://lib.ghost
 - `RenderState`: read the screen as rows and cells, with text, colours, and styles, and see which rows changed
 - `GridRef`: look at one cell anywhere, history included
 - `Formatter`, `text()`, and `vt()`: export as text, escape sequences, or HTML
+- `key`, `mouse`, `focus`, and `paste`: turn what a person does into the bytes a program expects
+- `Selection`, `SelectionGesture`, and `Search`: select, copy, and find text, history included
 
-Not there yet: keys, mouse, paste, selection, and search. [The plan](docs/PLAN.md) has the order.
+Next comes packaging. [The plan](docs/PLAN.md) has the order.
 
 **Platforms:** Mac, Linux with glibc or musl, and Windows, each on x64 and arm64. A platform counts as supported once every test passes on it, and [the latest runs](https://github.com/rajulbhatnagar/libghostty-vt-bun/actions/workflows/test.yml) show that for each.
 
@@ -74,6 +76,42 @@ formatter.format();
 
 Write `vt()` to a new or reset terminal of the same size. It restores text, styles, links, modes, the cursor's position, and the colours the program changed. It leaves out the history, the shell's screen while a full-screen program runs, the title, and the cursor's shape. If more output is to follow in the new terminal, call it while `isVtGround` is true: output that stops in the middle of an escape sequence would go on as text there.
 
+### Keys, mouse, and paste
+
+```ts
+import { key, mouse } from "libghostty-vt-bun";
+
+using keys = new key.Encoder();
+using pointer = new mouse.Encoder();
+pointer.setSize({ screenWidth: 640, screenHeight: 384, cellWidth: 8, cellHeight: 16 });
+
+// What a program expects changes as it runs, so take over the terminal's modes before each event.
+child.terminal?.write(keys.setOptionsFromTerminal(terminal).encode({ key: "ArrowUp" }));
+child.terminal?.write(keys.encode({ key: "KeyC", utf8: "c", mods: key.Mods.CTRL, unshiftedCodepoint: 99 }));
+child.terminal?.write(pointer.setOptionsFromTerminal(terminal).encode({ button: "left", position: { x: 30, y: 12 } }));
+
+terminal.paste(text); // goes out through onPtyWrite
+```
+
+- Keys have the names of `KeyboardEvent.code` in a browser. A key that types something also needs that as `utf8`.
+- **On a Mac, Option with a letter sends the character it types,** not Alt and the letter, unless you call `setMacosOptionAsAlt(true)`. Command with a letter sends nothing. A program that asked for more detailed keys, as with the Kitty keyboard protocol, does get Command, and Option too unless it is in `consumedMods`. So keep your own shortcuts from the encoder.
+- **`paste` throws a `GhosttyError` with the code `"Rejected"` for text that could run a command**, and sends nothing. That is a line end, unless the program can tell a paste from typing. Ask the person, then use `{ allowUnsafe: true }`.
+
+### Select and search
+
+```ts
+const word = terminal.selectWord(terminal.gridRef({ space: "viewport", x: 4, y: 0 }));
+word?.text();              // to copy it
+terminal.selection = word; // to show it: rows of a snapshot then have `selection`
+
+using search = new Search(terminal);
+search.needle = "error";
+search.run();              // or feed() and tick() from a timer, to stay responsive
+search.selectNext();       // goes to the newest match and scrolls to it. Again for the one before
+```
+
+`SelectionGesture` turns presses, drags, and double clicks into selections. A `Selection` is for use at once, like a `GridRef`. To keep a place, use `terminal.trackGridRef()`, which follows its cell when the terminal scrolls or changes size.
+
 The names follow the Rust bindings, [libghostty-rs](https://github.com/uzaaft/libghostty-rs), in camelCase.
 
 ## Build and test
@@ -90,7 +128,7 @@ bun run check:generated    # src/generated.ts is what the library's source gives
 bun test/bench.ts          # speed
 ```
 
-`build:library` makes two files in `prebuilds/<platform>/`: the library, and a small helper from [native/helper.c](native/helper.c). Bun cannot pass a C struct by value, and the helper does that for two functions. The library is built from the libghostty-vt 1.1.0 source in about 3 minutes, after a check of its signature. For Windows it is the official file from the same signed release. None of these files is in git.
+`build:library` makes two files in `prebuilds/<platform>/`: the library, and a small helper from [native/helper.c](native/helper.c). Bun cannot pass a C struct by value, and the helper does that for nine functions. The library is built from the libghostty-vt 1.1.0 source in about 3 minutes, after a check of its signature. For Windows it is the official file from the same signed release. None of these files is in git.
 
 Without a name it builds for the machine it runs on, and one machine can build for all of them:
 
@@ -104,7 +142,7 @@ The names are `darwin-arm64`, `darwin-x64`, `linux-arm64`, `linux-x64`, `linux-a
 
 [The workflow](.github/workflows/test.yml) builds all of them and runs every test on each platform.
 
-The tests replay [recordings](test/recordings) of a shell, `less`, `vim`, and `tmux`, and compare every cell with the official WebAssembly build of the library. `fetch:wasm` downloads that and checks its signature. `bun scripts/record.ts` makes new recordings.
+The tests replay [recordings](test/recordings) of a shell, `less`, `vim`, and `tmux`, and compare every cell with the official WebAssembly build of the library, and so do the tests of keys, mouse, paste, selection, and search. One test drives the real `vim`, and is skipped where there is none, and on Windows. `fetch:wasm` downloads that and checks its signature. `bun scripts/record.ts` makes new recordings.
 
 ## A new version of the library
 

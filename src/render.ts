@@ -7,7 +7,7 @@ import { native, slot, takeHandle, type Library } from "./library.ts";
 import { Mode } from "./mode.ts";
 import { readText } from "./text.ts";
 import { claimReader, terminalHandle, type Terminal } from "./terminal.ts";
-import { getColor, getMode } from "./values.ts";
+import { getColor, getMode, hasValue } from "./values.ts";
 
 // Used for every cell with a style. Looking a number up in its table there is measurably slower.
 const { STYLE: CELL_STYLE, GRAPHEMES_UTF8: CELL_GRAPHEMES_UTF8 } = c.RenderStateRowCellsData;
@@ -17,10 +17,13 @@ const PALETTE_SIZE = 256 * c.ColorRgb.SIZE;
 export class Row {
   /** Rows down from the top of the screen, from 0. */
   readonly y: number;
+  /** The selected columns, both included, or `null` for none. This is `terminal.selection`. */
+  readonly selection: { readonly startX: number; readonly endX: number } | null;
   readonly #copy: CellsCopy;
 
-  constructor(y: number, copy: CellsCopy) {
+  constructor(y: number, copy: CellsCopy, selection: Row["selection"]) {
     this.y = y;
+    this.selection = selection;
     this.#copy = copy;
   }
 
@@ -144,6 +147,8 @@ new BigUint64Array(colors.buffer, c.RenderStateColors.size, 1)[0] = BigInt(c.Ren
 const cursor = new Uint8Array(new ArrayBuffer(c.RenderStateCursor.SIZE));
 new BigUint64Array(cursor.buffer, c.RenderStateCursor.size, 1)[0] = BigInt(c.RenderStateCursor.SIZE);
 const cursorShorts = new Uint16Array(cursor.buffer);
+const rowSelection = new Uint16Array(new ArrayBuffer(c.RenderStateRowSelection.SIZE));
+new BigUint64Array(rowSelection.buffer, c.RenderStateRowSelection.size, 1)[0] = BigInt(c.RenderStateRowSelection.SIZE);
 const textBuffer = new BigUint64Array(new ArrayBuffer(c.Buffer.SIZE));
 
 /**
@@ -208,7 +213,7 @@ export class RenderState {
     const dirty = number[0]!; // An int, but its values fit in the first half.
     const all = dirty === c.RenderStateDirty.FULL || !this.#copied;
     this.#readColors(state, handle, all);
-    if (all || dirty !== c.RenderStateDirty.FALSE) this.#copy(state, all);
+    if (all || dirty !== c.RenderStateDirty.FALSE) this.#copy(state, handle, all);
     const changed: Row[] = [];
     if (this.#dirty.size !== 0) for (const row of this.#rows) if (this.#dirty.has(row.y)) changed.push(row);
     const snapshot = new Snapshot(this.#rows, readCursor(state), this.#colors!, changed, this.#full, this.#clean);
@@ -246,7 +251,7 @@ export class RenderState {
     handles.state = takeHandle();
   }
 
-  #copy(state: Pointer, all: boolean): void {
+  #copy(state: Pointer, terminal: Pointer, all: boolean): void {
     const { symbols, layout } = native();
     const { iterator, cells } = this.#handles!;
     this.#copied = false;
@@ -255,9 +260,10 @@ export class RenderState {
     if (!all) for (const row of this.#rows) rows.push(row);
     check(symbols.ghostty_render_state_get(state, c.RenderStateData.ROW_ITERATOR, ptr(this.#addresses)), "update");
     const row = new IteratorRow(symbols, cells!);
+    const selecting = hasValue(terminal, "SELECTION"); // Saves a call for each row. Setting and clearing it marks rows as changed.
     while (all ? symbols.ghostty_render_state_row_iterator_next(iterator) : symbols.ghostty_render_state_row_iterator_next_dirty(iterator, number)) {
       const y = all ? rows.length : number[0]!;
-      rows[y] = new Row(y, row.copy(iterator!, ptr(this.#addresses, 8), layout, this.#palette));
+      rows[y] = new Row(y, row.copy(iterator!, ptr(this.#addresses, 8), layout, this.#palette), selecting ? readRowSelection(iterator!) : null);
       this.#dirty.add(y);
     }
     // The library's own marks are cleared here, and `#dirty` remembers them until `clean()`.
@@ -320,6 +326,14 @@ function readCursor(state: Pointer): Cursor {
     blinking: cursor[at.blinking] !== 0,
     visualStyle: CURSOR_STYLES[cursor[at.visual_style]!] ?? "block",
   };
+}
+
+function readRowSelection(iterator: Pointer): Row["selection"] {
+  const at = c.RenderStateRowSelection;
+  const result = native().symbols.ghostty_render_state_row_get(iterator, c.RenderStateRowData.SELECTION, rowSelection);
+  if (result === c.Result.NO_VALUE) return null;
+  check(result, "update");
+  return { startX: rowSelection[at.start_x / 2]!, endX: rowSelection[at.end_x / 2]! };
 }
 
 /** The row the iterator is on. */

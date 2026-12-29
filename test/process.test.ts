@@ -47,8 +47,8 @@ describe.each(["JIT", "AOT"] as const)("in its own process, %s", (mode) => {
     ["small array shrunk in bell", "0 left, screen abtail"],
     ["large array shrunk in bell", "0 left, screen abtail"],
     ["large array given away in bell", "0 left, screen abtail"],
-    ["everything after close", `${Array(42).fill("Closed").join()}`],
-    ["changes in every callback", Array(4 * 15).fill("InCallback").join()],
+    ["everything after close", `${Array(27 + 28 + 7).fill("Closed").join()}`],
+    ["changes in every callback", `${27 * 9} and ${27}: InCallback`],
     ["stale references", "Stale,Stale,Stale,Stale,Stale,Closed"],
     ["reference to freed history", "Stale, after the library freed its memory"],
     ["reference kept from one callback to the next", "l,Stale,Stale,no error"],
@@ -58,6 +58,17 @@ describe.each(["JIT", "AOT"] as const)("in its own process, %s", (mode) => {
     ["bad answers to a size query", "InvalidValue,InvalidValue,InvalidValue,no error"],
     ["values that close the terminal while they are read", "Closed,Closed,Closed,Closed"],
     ["formatter misuse", "Closed,Closed,Closed,no error,Closed,InvalidValue,InvalidValue,InvalidValue,InvalidValue,InvalidValue"],
+    ["what follows a terminal, in its callbacks", `${Array(13).fill("InCallback").join()},Stale,no error,no error,no error,no error, then t51`],
+    ["stale selections", Array(21).fill("Stale").join()],
+    ["selection set, and so stale", "Stale,no error"],
+    ["selection in freed history", "Stale, needle, gone, n, true"],
+    ["search in a screen that went away", "true"],
+    ["bad selections", Array(22).fill("InvalidValue").join()],
+    ["bad events", Array(38).fill("InvalidValue").join()],
+    ["bad gestures", Array(21).fill("InvalidValue").join()],
+    ["other objects after close", ["no error", ...Array(26).fill("Closed")].join()],
+    ["events that close things while they are read", Array(7).fill("Closed").join()],
+    ["an event from inside another", "[A a [65;30;97;1;0;1_"],
     ["a second library or helper", "Library,Library,no error"],
   ])("%s", (name, expected) => {
     expect(outcome(name)).toEqual({ code: 0, signal: undefined, out: expected });
@@ -87,6 +98,14 @@ describe.each(["JIT", "AOT"] as const)("in its own process, %s", (mode) => {
     const { before, after, freed } = JSON.parse(outcome("3000 forgotten formatters").out);
     console.log(`${mode}: ${freed} of 3,500 forgotten formatters freed, ${before} MB before, ${after} MB after`);
     expect(freed).toBeGreaterThan(3400);
+    expect(after - before).toBeLessThan(30);
+  }, 60_000);
+
+  test("forgotten encoders, searches, gestures, and tracked references are freed, and their terminals too", () => {
+    const { before, after, freed, terminals } = JSON.parse(outcome("forgotten input objects").out);
+    console.log(`${mode}: ${freed.join(", ")} of 3,500 forgotten input objects of each kind freed, ${before} MB before, ${after} MB after`);
+    for (const count of freed) expect(count).toBeGreaterThan(3400);
+    expect(terminals).toBeGreaterThan(1700);
     expect(after - before).toBeLessThan(30);
   }, 60_000);
 
@@ -126,7 +145,8 @@ describe.each(["JIT", "AOT"] as const)("in its own process, %s", (mode) => {
 
 describe("a program that only imports these bindings", () => {
   const source = join(import.meta.dir, "program.ts");
-  const screen = ["hello \u4f60\u597d", "from a program", '{"bells":1,"bold":true,"fg":2}', '{"answers":["[2;15R"],"title":"title","history":3,"top":"h","view":"hello"}'];
+  const screen = ["hello \u4f60\u597d", "from a program", '{"bells":1,"bold":true,"fg":2}', '{"answers":["[2;15R"],"title":"title","history":3,"top":"h","view":"hello"}',
+    '{"key":"^[[A","mouse":"^[[<0;1;1M","pasted":"asted","found":"program","word":"hello"}'];
   const bundle = (format: string): string[] => {
     const folder = join(work, `bundle-${format}`);
     const built = run([process.execPath, "build", "--target=bun", `--format=${format}`, `--outdir=${folder}`, source]);

@@ -1,8 +1,9 @@
 import type { Pointer } from "bun:ffi";
-import { check, checkInteger, GhosttyError } from "./error.ts";
-import { FORMATTER, FormatterFormat, FormatterOption, Result, Selection } from "./generated.ts";
+import { check, checkFlag, checkInteger, GhosttyError } from "./error.ts";
+import { FORMATTER, FormatterFormat, FormatterOption, Result, Selection as NativeSelection } from "./generated.ts";
 import { locate } from "./grid.ts";
 import { native, slot, takeHandle } from "./library.ts";
+import { selectionBytes, type Selection } from "./selection.ts";
 import { terminalHandle, type Terminal } from "./terminal.ts";
 import { readText } from "./text.ts";
 
@@ -55,34 +56,45 @@ function run(formatter: Pointer): string {
   });
 }
 
+interface Options {
+  readonly emit: Format;
+  readonly unwrap: boolean;
+  readonly trim: boolean;
+  readonly extras: number;
+}
+
 /** Formats one screen of cells, without the history. */
-export function formatScreen(
-  terminal: Pointer,
-  space: "active" | "viewport",
-  { cols, rows }: { cols: number; rows: number },
-  { emit, unwrap, trim, extras }: { emit: Format; unwrap: boolean; trim: boolean; extras: number },
-): string {
+export function formatScreen(terminal: Pointer, space: "active" | "viewport", { cols, rows }: { cols: number; rows: number }, options: Options): string {
+  const selection = new Uint8Array(new ArrayBuffer(NativeSelection.SIZE));
+  selection.set(locate(terminal, { space, x: 0, y: 0 }), NativeSelection.start);
+  selection.set(locate(terminal, { space, x: cols - 1, y: rows - 1 }), NativeSelection.end);
+  return formatSelection(terminal, selection, options);
+}
+
+/** Formats the cells of a GhosttySelection. */
+export function formatSelection(terminal: Pointer, selection: Uint8Array, { emit, unwrap, trim, extras }: Options): string {
   const formatter = create(terminal);
   try {
     setOption(formatter, "EMIT", FORMATS[emit]);
     setOption(formatter, "UNWRAP", unwrap);
     setOption(formatter, "TRIM", trim);
     setOption(formatter, "EXTRAS", extras);
-    const selection = new Uint8Array(new ArrayBuffer(Selection.SIZE));
-    selection.set(locate(terminal, { space, x: 0, y: 0 }), Selection.start);
-    selection.set(locate(terminal, { space, x: cols - 1, y: rows - 1 }), Selection.end);
-    check(native().symbols.ghostty_formatter_set(formatter, FormatterOption.SELECTION, selection), "SELECTION");
+    setSelection(formatter, selection);
     return run(formatter);
   } finally {
     native().symbols.ghostty_formatter_free(formatter);
   }
 }
 
+function setSelection(formatter: Pointer, selection: Uint8Array | null): void {
+  check(native().symbols.ghostty_formatter_set(formatter, FormatterOption.SELECTION, selection), "SELECTION");
+}
+
 const forgotten = new FinalizationRegistry<Pointer>((handle) => native().symbols.ghostty_formatter_free(handle));
 
 /**
  * Exports a terminal as text, escape sequences, or HTML, with all of its history. For the visible screen alone,
- * use `terminal.text()` and `terminal.vt()`.
+ * use `terminal.text()` and `terminal.vt()`, and for the text of a selection `selection.text()`.
  */
 export class Formatter {
   readonly #terminal: Terminal;
@@ -93,6 +105,7 @@ export class Formatter {
   #unwrap = false;
   #trim = true;
   #extras: number = Extras.DEFAULT;
+  #selection: Selection | null = null;
 
   constructor(terminal: Terminal) {
     this.#handle = create(terminalHandle(terminal));
@@ -129,10 +142,21 @@ export class Formatter {
     this.#extras = extras;
   }
 
+  /** Writes only this part. `null`, the start value, is everything. Once the terminal changes, `format()` throws until you set a new one. */
+  get selection(): Selection | null { return this.#selection; }
+  set selection(selection: Selection | null) {
+    const formatter = this.#open();
+    if (selection === null) setSelection(formatter, null);
+    else selectionBytes(selection, this.#terminal);
+    this.#selection = selection;
+  }
+
   /** The terminal's contents as they are now. */
   format(): string {
     const formatter = this.#open();
     terminalHandle(this.#terminal); // Throws if the terminal is closed. The library would read freed memory.
+    // The same goes for a stale selection. The library keeps the one it was given last, and cannot tell.
+    if (this.#selection !== null) setSelection(formatter, selectionBytes(this.#selection, this.#terminal));
     return run(formatter);
   }
 
@@ -153,9 +177,4 @@ export class Formatter {
     if (this.#handle === null) throw new GhosttyError("Closed", "this Formatter is closed");
     return this.#handle;
   }
-}
-
-function checkFlag(value: boolean, name: string): boolean {
-  if (typeof value !== "boolean") throw new GhosttyError("InvalidValue", `${name} must be true or false, not ${String(value)}`);
-  return value;
 }
