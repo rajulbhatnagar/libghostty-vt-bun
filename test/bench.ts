@@ -1,0 +1,61 @@
+// Times update() and reading every cell on a full 120x40 screen. Run it both ways:
+//   bun test/bench.ts
+//   bun compile --outfile=build/bench test/bench.ts && build/bench prebuilds/linux-x64/libghostty-vt.so
+import { loadLibrary, RenderState, Terminal, type Snapshot } from "../src/index.ts";
+
+const COLS = 120, ROWS = 40;
+if (process.argv[2] !== undefined) loadLibrary(process.argv[2]);
+let sink = 0;
+
+/** The median time of `run` in microseconds, after a warm-up. `before` runs untimed. */
+function median(run: () => void, before: () => void = () => {}): number {
+  const times: number[] = [];
+  const end = performance.now() + 700;
+  for (let i = 0; i < 500 || performance.now() < end; i++) {
+    before();
+    const start = performance.now();
+    run();
+    if (i >= 300) times.push(performance.now() - start);
+  }
+  times.sort((a, b) => a - b);
+  return Math.round(times[times.length >> 1]! * 10_000) / 10;
+}
+
+const at = (y: number, line: string) => `\x1b[${y + 1};1H${line}`;
+const screen = (cell: (x: number, y: number) => string) =>
+  Array.from({ length: ROWS }, (_, y) => at(y, Array.from({ length: COLS }, (_, x) => cell(x, y)).join(""))).join("");
+const letter = (x: number, y: number) => String.fromCharCode(33 + ((x * 7 + y) % 90));
+
+const ordinary = screen((x, y) => (x % 20 === 0 ? `\x1b[${x % 40 ? 1 : 0};38;5;${((x / 20 + y) % 200) + 16}m` : "") + letter(x, y));
+const colorful = screen((x, y) => `\x1b[38;2;${x};${y};${(x * y) % 256}m${letter(x, y)}`);
+const emoji = "\x1b[?2027h" + screen((x) => (x % 2 === 0 ? "\u{1F468}\u200D\u{1F469}\u200D\u{1F467}" : ""));
+
+using terminal = new Terminal(COLS, ROWS);
+using state = new RenderState();
+const full = (content: string) => median(() => { state.update(terminal).clean(); }, () => terminal.vtWrite("\x1b[2J" + content));
+
+const results: Record<string, number> = { "update(), every row changed": full(ordinary) };
+const snapshot: Snapshot = state.update(terminal);
+results["every cell: text, fgColor, bold"] = median(() => {
+  for (const row of snapshot.rows) for (const cell of row.cells()) {
+    sink += cell.text.length + (cell.fgColor?.r ?? 0) + (cell.style.bold ? 1 : 0);
+  }
+});
+results["every cell, from row.data"] = median(() => {
+  for (const { data } of snapshot.rows) for (let n = 0; n < data.length; n += 4) sink += data[n]! + data[n + 1]! + (data[n + 3]! & 1);
+});
+let i = 0;
+results["write a character, update(), read its row"] = median(() => {
+  terminal.vtWrite(`\x1b[5;5H${i++ % 10}`);
+  const { data } = state.update(terminal).dirtyRows()[0]!;
+  sink += data[16]!;
+  state.update(terminal).clean();
+});
+results["update(), nothing changed"] = median(() => { sink += state.update(terminal).rows.length; });
+results["update(), a new color in every cell"] = full(colorful);
+results["update(), every cell a family emoji"] = full(emoji);
+const chunk = new TextEncoder().encode("\x1b[1;32mok\x1b[0m \x1b[38;5;208mpath/to/file\x1b[0m:\x1b[2m12\x1b[22m message text\r\n".repeat(800)).slice(0, 65536);
+const perWrite = median(() => terminal.vtWrite(chunk));
+for (const [name, time] of Object.entries(results)) console.log(`${name.padEnd(44)}${time.toFixed(1).padStart(8)} us`);
+console.log(`${"vtWrite, colored text in 64 KB pieces".padEnd(44)}${(chunk.length / perWrite).toFixed(0).padStart(8)} MB/s`);
+if (sink === 0) console.log("nothing was read");

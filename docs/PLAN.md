@@ -25,13 +25,15 @@
 
 It does not change the public interface, but it settles it: nothing that reads a whole screen may make a library call per cell. The library loads from disk and from inside the program under AOT. Tests must run both ways.
 
-**Before publishing:** pick the licence and ask about the name (section 10).
+**Before publishing:** ask about the name (section 10). The licence is settled: MIT.
+
+**Done so far:** step 1, on Linux x64. What building it changed in this plan is marked "step 1" below.
 
 ## Choices for the owner
 
 | # | Choice | Default | If chosen otherwise |
 |---|---|---|---|
-| 1 | Which licence? | MIT, the same as the library | Apache-2.0 adds a patent grant. Nothing else changes |
+| 1 | Which licence? | **Decided: MIT**, the same as the library | - |
 | 2 | FFI or WebAssembly? | FFI, as asked | See below. The TypeScript layer stays, steps 4 and 5 shrink a lot |
 | 3 | Start fresh, or extend `libghostty-vt` on npm? | Fresh | Move someone else's code to 1.x, with their agreement |
 | 4 | Which platforms first? | Linux x64, Mac arm64, then the rest | Only step 4 moves |
@@ -115,6 +117,8 @@ formatter.format();
 |---|---|---|
 | Row and cell iterators call the library for every cell | Plain `for` loops over our copy | Per-cell calls are slow under AOT |
 | The compiler rejects a reference used too late | Checked when used, and it throws | A stale grid reference reads freed memory, and the library cannot tell |
+| `snapshot.rows()` is the number of rows, and a row dies with the next update | `snapshot.rows` is an array of rows. A snapshot and its rows never change, so they can be kept (step 1) | Each changed row is copied into its own array, so nothing needs to be marked stale |
+| Two render states on one terminal miss each other's changes | Each sees every change (step 1) | The library marks a change as seen for everyone. Switching readers copies the whole screen again |
 | `Result` values | Exceptions with the same error names | Normal in JavaScript |
 | Freed when it goes out of scope | `using` or `close()`, with a finalizer as backstop | JavaScript has no such rule |
 | A panic in a callback ends the process | The error is thrown again when the outer call returns | Bun allows it |
@@ -131,7 +135,7 @@ formatter.format();
 | A callback changes the array being written | Input is copied first. Without this the library read freed memory, or crashed. No measurable cost |
 | Small arrays that move | Only fixed `ArrayBuffer`s are passed |
 | Closing, writing or resizing inside a callback | One guard makes every changing method throw |
-| Forgotten terminal with callbacks | Callbacks hold it weakly. Written the obvious way, 0 of 300 were freed, against 300 of 300 |
+| Forgotten terminal with callbacks | One native callback serves every terminal, and finds the right one from the call in progress. So nothing holds a terminal, not even weakly (step 1). Written the obvious way, 0 of 300 were freed, against 300 of 300 |
 
 **Cannot be made safe:** a bug in the bindings or the library, or a wrong file loaded by hand. Bun also calls its FFI experimental.
 
@@ -145,7 +149,18 @@ formatter.format();
 | Loop over every cell, reading text, colour and bold | 90 us | 75 us |
 | One `gridRef` and its text | 0.4 us | 0.6 us |
 
-A frame at 60 Hz is 16,700 us. The slowest case found was a screen full of family emoji, about 1,000 us under AOT. A frame reader in our own C could replace the inside of `update()` later without changing the interface. Numbers are in [trial.md](trial.md).
+**Step 1 as built,** on the same screen and machine:
+
+| | JIT | AOT |
+|---|---:|---:|
+| `update()`, every row changed | 56 to 62 us | 114 to 116 us |
+| Loop over every cell, reading text, colour and bold | 84 to 89 us | 113 to 117 us |
+| The same from `row.data` | 8 us | 7 us |
+| Write one character, `update()`, read its row | 2 to 3 us | 4 to 5 us |
+
+It is slower than the throwaway version because it does more: each row gets its own memory so that it never changes, bit positions come from the library, and coloured blanks and underline colours are read too. With those taken out, it was as fast.
+
+A frame at 60 Hz is 16,700 us. The slowest case found was a screen full of family emoji, 1,000 to 1,400 us under AOT. A frame reader in our own C could replace the inside of `update()` later without changing the interface. Numbers are in [trial.md](trial.md).
 
 ## 7. The library on each platform
 
@@ -178,7 +193,7 @@ One package: `dist/`, `native/` (helper source), `prebuilds/<platform>/`. Our ow
 
 ## 10. Before it can be public
 
-**Licence:** libghostty-vt is MIT, so its notice must ship with the files. So must the notices of the five projects compiled into it (Highway, simdutf, uucode, wuffs, translate-c), all permissive. There is no LICENSE file until choice 1 is made.
+**Licence:** libghostty-vt is MIT, so its notice must ship with the files. So must the notices of the five projects compiled into it (Highway, simdutf, uucode, wuffs, translate-c), all permissive. Our own code is MIT too, in [LICENSE](../LICENSE).
 
 **Name:** the MIT licence does not cover it. The Ghostty name and marks [belong to Hack Club](https://mitchellh.com/writing/ghostty-non-profit), its non-profit home. No published rule on using the name was found. Default: say "unofficial" first, use no logo, and ask before publishing.
 
@@ -188,12 +203,12 @@ Sizes are rough lines with tests, not counting generated code.
 
 | # | Step | Proof it is done | Size |
 |---|---|---|---:|
-| 1 | Linux x64, by hand: `Terminal` and `RenderState`: create, write, read cells, bell, free | Passes with the JIT and AOT. Misuse throws. 5,000 cycles do not grow memory | 600 |
+| 1 | **Done.** Linux x64, by hand: `Terminal` and `RenderState`: create, write, read cells, bell, free | Passes with the JIT and AOT. Misuse throws. 5,000 cycles do not grow memory | 600 planned, 1,600 as built |
 | 2 | Generator replaces the hand-written tables | Step 1 still passes. 1.0.2 to 1.1.0 shows only additions | 500 |
 | 3 | Rest of the first release, with the helper | Every cell matches WebAssembly on recorded programs, and the round trip passes. Stale references throw | 1,000 |
 | 4 | Other platforms, Mac arm64 first | Same tests on all eight, and a compiled program runs on each | 700 |
 | 5 | Automation and packaging, nothing published | The package installs and works on a clean machine | 300 |
-| 6 | Settle section 10, then publish 0.1.0 | Licence added, name question asked, and the owner publishes | - |
+| 6 | Settle section 10, then publish 0.1.0 | The library's notices ship with its files, name question asked, and the owner publishes | - |
 | 7 | Keys, mouse, paste, selection, search | A test drives `vim` using only this package | 900 |
 
 Stop after step 1 if the interface feels wrong.

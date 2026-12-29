@@ -45,7 +45,7 @@ The interface follows [libghostty-rs](https://github.com/uzaaft/libghostty-rs) 0
 | `title()`, `cursor_x()`, `set_scrollback_max_lines()` and other values | Properties: `title`, `cursorX`, `scrollbackMaxLines` | First |
 | `on_pty_write`, `on_bell`, `on_title_changed`, `on_size` | `onPtyWrite`, `onBell`, `onTitleChanged`, `onSize`. The terminal is the first argument, as in Rust | First |
 | `RenderState::update`, `Snapshot`: `dirty`, `colors`, `cursor`, `clean` | The same names | First |
-| `RowIterator`, `next_dirty` | `snapshot.rows()`, `snapshot.dirtyRows()` | First |
+| `RowIterator`, `next_dirty` | `snapshot.rows` (an array), `snapshot.dirtyRows()` | First |
 | `CellIterator`, `select(x)`, `graphemes_utf8`, `style`, `fg_color`, `bg_color` | `row.cells()`, `row.cell(x)`, then `text`, `style`, `fgColor`, `bgColor` | First |
 | `cells_raw` | `row.data`, four numbers per cell | First |
 | `grid_ref(Point)`, `GridRef`: `cell`, `row`, `style`, `graphemes`, `hyperlink_uri` | `gridRef(point)`, then `cell`, `row`, `style`, `text`, `hyperlinkUri` | First |
@@ -55,7 +55,7 @@ The interface follows [libghostty-rs](https://github.com/uzaaft/libghostty-rs) 0
 | `snapshot`, `osc`, `sgr`, `kitty`, `unicode`, `color` | The same names | When someone asks |
 | `alloc`, `get_multi` | None | Never |
 
-Cells are small objects that own their values, so they are safe to keep. A row is valid until the next `update()`, as in Rust.
+Snapshots, rows and cells are copies that never change, so they are safe to keep. In Rust a row is valid until the next `update()`.
 
 ## Structs
 
