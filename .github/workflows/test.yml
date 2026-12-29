@@ -25,8 +25,8 @@ jobs:
           run-id: 52625930534
           github-token: ${{ github.token }}
       - run: bun install --frozen-lockfile
-      - run: bun diag.ts
-      - run: bun test --timeout 60000 test/process.test.ts | tail -40 || true
+      - run: bun test --timeout 60000
+      - run: bun test --aot --timeout 60000
       - name: What is left
         if: always()
         shell: pwsh

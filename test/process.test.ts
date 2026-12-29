@@ -8,20 +8,10 @@ const { library, helper } = nativeFiles();
 const allBuilt = Object.entries(PLATFORMS).every(([platform, files]) => Object.values(files).every((file) => existsSync(join(import.meta.dir, "..", "prebuilds", platform, file))));
 const misuse = join(import.meta.dir, "misuse.ts");
 const work = mkdtempSync(join(tmpdir(), "libghostty-vt-bun-"));
-afterAll(async () => {
-  // Windows can keep a program's files and folder in use for a moment after the program has ended.
-  for (let tries = 1; ; tries++) {
-    try {
-      return rmSync(work, { recursive: true, force: true });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EBUSY" || tries === 100) throw error;
-      await Bun.sleep(100);
-    }
-  }
-}, 30_000);
+afterAll(() => rmSync(work, { recursive: true, force: true }));
 
-function run(command: string[]): { code: number | null; signal: string | number | undefined; out: string } {
-  const result = Bun.spawnSync(command, { cwd: work, stdout: "pipe", stderr: "pipe" });
+function run(command: string[], cwd = work): { code: number | null; signal: string | number | undefined; out: string } {
+  const result = Bun.spawnSync(command, { cwd, stdout: "pipe", stderr: "pipe" });
   const out = (result.stdout.toString() + result.stderr.toString()).trim();
   return { code: result.exitCode, signal: result.signalCode, out };
 }
@@ -74,7 +64,8 @@ describe.each(["JIT", "AOT"] as const)("in its own process, %s", (mode) => {
   });
 
   test("control: a real crash is noticed", () => {
-    const { code, out } = outcome("control: a real crash");
+    // Not from the folder that is removed at the end: Windows on arm64 keeps the folder of a crashed program in use until the tests end.
+    const { code, out } = run([...commands[mode](), library, helper, "control: a real crash"], tmpdir());
     expect(code).not.toBe(0);
     expect(out).not.toContain("survived");
   });
