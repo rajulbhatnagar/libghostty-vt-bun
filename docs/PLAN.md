@@ -1,0 +1,199 @@
+# Plan: Bun bindings for libghostty-vt
+
+## The answer
+
+**It can be built, and nobody has done it for the stable 1.x library.** Two Bun packages exist, both tied to versions from before 1.0.
+
+**Recommended path:**
+1. Bind 38 of the library's 216 functions first: create a terminal, feed it bytes, read the screen or one cell, scroll, export text.
+2. Generate the low-level code from the library's own headers and self-description. Write the safe TypeScript layer by hand, shaped like the Rust bindings, [libghostty-rs](https://github.com/uzaaft/libghostty-rs).
+3. Copy changed rows into JavaScript once per frame, and draw from that copy.
+4. Build the library ourselves for Linux and Mac. Use the official files on Windows.
+
+**First step:** on Linux x64 only, a `Terminal` that takes bytes and reports the bell, a `RenderState` that returns the cells, and safe freeing of both. About 600 lines with tests.
+
+**Does compiling ahead of time (AOT) or using the JIT make a difference? Yes for small calls, no for big ones.**
+
+| | JIT | AOT |
+|---|---:|---:|
+| One small call | 2 to 3 ns | 38 to 40 ns |
+| Screen read by row (120x40) | 22 us | 82 us |
+| Screen read cell by cell | 43 us | 517 us |
+| Feeding coloured bytes | 180 MB/s | 185 MB/s |
+| One callback | 70 ns | 57 ns |
+| Start the program and read one screen | 19 ms | 14 ms |
+
+It does not change the public interface, but it settles it: nothing that reads a whole screen may make a library call per cell. The library loads from disk and from inside the program under AOT. Tests must run both ways.
+
+**Before publishing:** pick the licence and ask about the name (section 10).
+
+## Choices for the owner
+
+| # | Choice | Default | If chosen otherwise |
+|---|---|---|---|
+| 1 | Which licence? | MIT, the same as the library | Apache-2.0 adds a patent grant. Nothing else changes |
+| 2 | FFI or WebAssembly? | FFI, as asked | See below. The TypeScript layer stays, steps 4 and 5 shrink a lot |
+| 3 | Start fresh, or extend `libghostty-vt` on npm? | Fresh | Move someone else's code to 1.x, with their agreement |
+| 4 | Which platforms first? | Linux x64, Mac arm64, then the rest | Only step 4 moves |
+| 5 | One package, or one per platform? | One package holding all | Smaller installs, more work per release |
+| 6 | Package name | `libghostty-vt-bun`, free on npm today | Ask Ghostty first either way (section 10) |
+
+**Choice 2 is closer than it looks.** WebAssembly reads the screen as fast (20 us with the JIT, 48 us under AOT). It is one official file for every platform, needs no C, and a bad pointer is an ordinary error. With FFI, a bad pointer ends the whole Bun process. FFI's gain is feeding bytes: about twice as fast with the JIT and almost three times under AOT. WebAssembly still manages 67 MB/s or more. Pick FFI for heavy output, or WebAssembly if one crash would take down something important. The low-level calls sit behind one small module, so changing later is cheap.
+
+## 1. Who uses it
+
+- **Testing terminal programs:** feed a program's output in, check what the screen shows.
+- **A server that remembers the screen,** to send after a reconnect instead of old bytes.
+- **A Bun terminal interface** that shows another program in a pane.
+
+The first two come first. The third also needs keys and selection. **Out of scope:** drawing, fonts, starting programs (Bun does that), browsers, Node.
+
+**A limit for the second use:** while a full-screen program runs, the export holds only that program's screen. The shell screen behind it is missing after the program quits.
+
+## 2. Is there one already?
+
+| Package | What it is | State |
+|---|---|---|
+| `libghostty-vt` 0.6.3 | Bun FFI, Apache-2.0 | Closest. Pre-1.0, last published May 2026. No Windows or Intel Mac |
+| `libghostty-bun` 0.1.0 | Bun FFI, MIT | Pre-1.0, July 2026. Linux x64 file only |
+| `libghostty-vt-node` 0.1.0 | WebAssembly, MIT | Runs in Bun. Pre-1.0, August 2026. Text export, no cells |
+| `@victor-software-house/ghostty-wasm` 0.0.3 | WebAssembly, MIT | Official 1.0.2 files, active. Raw calls only, no safe layer |
+| `@coder/libghostty-vt-node`, `@termless/ghostty-native` | Node add-ons, MIT | Both before 1.0 of the library. The second is active but uses Ghostty's internals |
+
+None makes this unnecessary. For text only, and if an old version is fine, `libghostty-vt-node` already does the job.
+
+## 3. What to bind
+
+216 functions, 87 enums, 63 structs, 31 callback types. **First 38, later 146, never 32.** [SURFACE.md](SURFACE.md) lists every one with the reason.
+
+- **First:** terminal, screen and cells, single cells anywhere in history, scrolling, export, modes, and four callbacks (replies, bell, title, size).
+- **Second:** keys, mouse, paste, selection, search.
+- **When someone asks:** snapshot, OSC and SGR parsing, images, colours.
+- **Never:** custom allocators, streaming writers, WebAssembly-only calls.
+
+## 4. How the code is made
+
+A script reads the C headers for functions, and the library's JSON description for structs, enums and keys. Its output is committed, so changes show in review.
+
+- **Structs and enums:** taken from the description, which is identical on Linux x64 and Mac arm64.
+- **Cell bits:** read when the library loads, because the library does not promise they stay put.
+- **64-bit numbers and strings:** sizes become ordinary numbers after a range check, opaque ids stay `BigInt`, strings are copied at once.
+- **Structs passed by value:** Bun cannot do this. A 6 KB C helper does, for 2 functions at first and 8 in all.
+- **New library version:** regenerate and read the difference. Additions pass, anything removed or changed fails. 1.0.2 to 1.1.0 adds 2 functions, 1 struct and 3 keys.
+- **At load:** refuse another major version or an older minor one.
+
+## 5. The TypeScript interface
+
+**Shaped like [libghostty-rs](https://github.com/uzaaft/libghostty-rs), the Rust bindings to the same 1.1.0 release:** the same types, the same names in camelCase, the same order of work. Someone who knows one can use the other. [SURFACE.md](SURFACE.md) has the names side by side.
+
+```ts
+import { Formatter, RenderState, Terminal } from "libghostty-vt-bun";
+
+using terminal = new Terminal(80, 24);
+terminal.scrollbackMaxLines = 10_000;
+terminal.onPtyWrite((terminal, data) => child.write(data));   // answers to the program
+terminal.onTitleChanged((terminal) => rename(terminal.title));
+terminal.vtWrite(output);                                     // string or Uint8Array
+terminal.resize(120, 40);
+terminal.scrollViewport({ delta: -5 });
+
+using renderState = new RenderState();
+const snapshot = renderState.update(terminal);                // copies the changed rows
+for (const row of snapshot.dirtyRows())
+  for (const cell of row.cells()) draw(cell.x, row.y, cell.text, cell.fgColor, cell.style);
+snapshot.clean();
+
+terminal.gridRef({ space: "screen", x: 4, y: 0 }).text;       // one cell, history included
+
+using formatter = new Formatter(terminal);                    // plain text, VT or HTML
+formatter.format();
+```
+
+**Where it has to differ:**
+
+| In Rust | Here | Why |
+|---|---|---|
+| Row and cell iterators call the library for every cell | Plain `for` loops over our copy | Per-cell calls are slow under AOT |
+| The compiler rejects a reference used too late | Checked when used, and it throws | A stale grid reference reads freed memory, and the library cannot tell |
+| `Result` values | Exceptions with the same error names | Normal in JavaScript |
+| Freed when it goes out of scope | `using` or `close()`, with a finalizer as backstop | JavaScript has no such rule |
+| A panic in a callback ends the process | The error is thrown again when the outer call returns | Bun allows it |
+| Custom allocators | Left out | Risk without gain |
+
+**Added:** `terminal.text()` and `terminal.vt()` for the visible screen only, because a formatter includes all history by default. `row.data` gives the raw numbers for fast drawing.
+
+**Kept, with a trap:** history has a line limit and a byte limit, and the smaller one wins. Raise both.
+
+| Risk | What stops it |
+|---|---|
+| Use after free, double free | Pointers are private and cleared on close. Later calls throw, a second close does nothing |
+| Bad sizes, wrong kind of handle | Checked before the call. No public function takes a pointer |
+| A callback changes the array being written | Input is copied first. Without this the library read freed memory, or crashed. No measurable cost |
+| Small arrays that move | Only fixed `ArrayBuffer`s are passed |
+| Closing, writing or resizing inside a callback | One guard makes every changing method throw |
+| Forgotten terminal with callbacks | Callbacks hold it weakly. Written the obvious way, 0 of 300 were freed, against 300 of 300 |
+
+**Cannot be made safe:** a bug in the bindings or the library, or a wrong file loaded by hand. Bun also calls its FFI experimental.
+
+## 6. Reading the screen
+
+`update()` makes one library call per row, decodes it in TypeScript, and copies changed rows only. A throwaway version of this interface, on a full 120x40 screen:
+
+| | JIT | AOT |
+|---|---:|---:|
+| `update()`, every row changed | 34 us | 107 us |
+| Loop over every cell, reading text, colour and bold | 90 us | 75 us |
+| One `gridRef` and its text | 0.4 us | 0.6 us |
+
+A frame at 60 Hz is 16,700 us. The slowest case found was a screen full of family emoji, about 1,000 us under AOT. A frame reader in our own C could replace the inside of `update()` later without changing the interface. Numbers are in [trial.md](trial.md).
+
+## 7. The library on each platform
+
+| Platform | Library | Helper |
+|---|---|---|
+| Linux x64, arm64 (glibc 2.17+ and musl) | Our build. No official file exists | Our build |
+| Mac arm64, Intel | Our build. The official file is static, and Bun needs a dynamic one | Our build |
+| Windows x64, arm64 | Official DLL, checked against the signed checksums (2.7 and 2.2 MB). Upstream never runs the arm64 one | Our build |
+
+- **Building:** Zig 0.17 on this one Linux machine built all four Linux files, both Mac files and Windows x64, 1.9 to 2.5 MB and about 3 minutes each. The helper built for all eight. Only Linux x64 (glibc) was loaded, so step 4 starts by loading the Mac arm64 file on a real Mac.
+- **Trust:** check the source's signature before building, and publish our own checksums.
+- **Finding it:** a path from the caller, then the bundled file, then a clear error. No download at install.
+- **Compiled programs:** library and helper both load when embedded, with the JIT and under AOT (Linux x64). They must be imported by fixed paths, so each platform gets its own import. `bun compile` builds only for the machine it runs on.
+- **Types:** ship JavaScript with declarations. AOT type-checks TypeScript, and an error in our source would stop a user's build.
+
+## 8. Tests and automation
+
+- **Both ways:** every test under `bun test` and `bun test --aot`, plus one real compiled program per platform, because `bun test --aot` does not cover embedded files.
+- **Layout:** the generated file against what the loaded library reports.
+- **Same engine, other route:** the same bytes through the official WebAssembly file. A different cell is a bindings bug.
+- **Known-good terminal:** xterm.js on its public test files, with a list of accepted differences.
+- **Round trip:** replay `vt()` into a second terminal and compare.
+- **Memory and misuse:** thousands of terminals with callbacks, closed and forgotten. Each mistake in section 5 runs in its own process and must throw, not crash.
+
+GitHub runners cover all of it: `ubuntu-24.04`, `ubuntu-24.04-arm`, `macos-15`, `macos-15-intel`, `windows-2025`, `windows-11-arm`, with Alpine containers for musl. Private repositories pay once the included minutes run out, so run Mac and Windows only for releases until it is public.
+
+## 9. Packaging and versions
+
+One package: `dist/`, `native/` (helper source), `prebuilds/<platform>/`. Our own version numbers, from 0.1.0. A new library version is at least a minor release, and `libraryVersion` reports it. 1.0 waits for tests on every platform and one real user.
+
+## 10. Before it can be public
+
+**Licence:** libghostty-vt is MIT, so its notice must ship with the files. So must the notices of the five projects compiled into it (Highway, simdutf, uucode, wuffs, translate-c), all permissive. There is no LICENSE file until choice 1 is made.
+
+**Name:** the MIT licence does not cover it. The Ghostty name and marks [belong to Hack Club](https://mitchellh.com/writing/ghostty-non-profit), its non-profit home. No published rule on using the name was found. Default: say "unofficial" first, use no logo, and ask before publishing.
+
+## 11. Steps
+
+Sizes are rough lines with tests, not counting generated code.
+
+| # | Step | Proof it is done | Size |
+|---|---|---|---:|
+| 1 | Linux x64, by hand: `Terminal` and `RenderState`: create, write, read cells, bell, free | Passes with the JIT and AOT. Misuse throws. 5,000 cycles do not grow memory | 600 |
+| 2 | Generator replaces the hand-written tables | Step 1 still passes. 1.0.2 to 1.1.0 shows only additions | 500 |
+| 3 | Rest of the first release, with the helper | Every cell matches WebAssembly on recorded programs, and the round trip passes. Stale references throw | 1,000 |
+| 4 | Other platforms, Mac arm64 first | Same tests on all eight, and a compiled program runs on each | 700 |
+| 5 | Automation and packaging, nothing published | The package installs and works on a clean machine | 300 |
+| 6 | Settle section 10, then publish 0.1.0 | Licence added, name question asked, and the owner publishes | - |
+| 7 | Keys, mouse, paste, selection, search | A test drives `vim` using only this package | 900 |
+
+Stop after step 1 if the interface feels wrong.

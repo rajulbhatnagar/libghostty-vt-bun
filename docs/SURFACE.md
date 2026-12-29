@@ -1,0 +1,137 @@
+# Surface: what the library has, and what to bind
+
+Counted from the libghostty-vt 1.1.0 headers: **216 functions, 87 enums, 63 structs, 31 callback types**. The Linux library exports 211 of the functions, exactly the header list without the 5 that exist only for WebAssembly.
+
+"First" is the first release. "Later" is bound when a use needs it. "Never" has a better way.
+
+| Group | Functions | First | Later | Never | Why |
+|---|---:|---:|---:|---:|---|
+| Terminal: create, feed, resize, settings | 18 | 9 | 7 | 2 | First release needs 9. Resumable writes and background compression wait for a user. |
+| Screen and cells | 43 | 22 | 19 | 2 | The core of the package, with single-cell lookups. References that follow a cell, image drawing calls, split updates and `get_multi` wait. Style helpers are plain JavaScript. |
+| Text, VT and HTML export | 7 | 4 | 0 | 3 | The caller-buffer call covers everything. Output includes history unless a selection is set. The allocating and streaming forms are never needed. |
+| Selection | 19 | 0 | 19 | 0 | Needed only for a UI with a mouse. Second release. |
+| Search | 10 | 0 | 10 | 0 | Second release. |
+| Key, mouse, focus and paste input | 44 | 0 | 32 | 12 | Second release: driving a program needs it. The getters are never bound: they return what JavaScript just set. |
+| Replies: colour scheme, size, modes | 3 | 0 | 3 | 0 | Stand-alone encoders. A terminal writes these replies itself, but colour scheme and size only once their callbacks are set. Reading and setting modes is in the first release through `terminal_get` and `terminal_set`. |
+| OSC and SGR parsing | 17 | 0 | 15 | 2 | For programs with no terminal. Bind if someone asks. |
+| Snapshot | 12 | 0 | 9 | 3 | Later and marked experimental: the byte format may change in any release. |
+| Kitty graphics | 17 | 0 | 17 | 0 | Useless without a renderer. Bind if someone asks. |
+| Colour and Unicode helpers | 13 | 0 | 13 | 0 | Width lookup is handy. The rest is easy in JavaScript. |
+| System hooks | 2 | 0 | 2 | 0 | Log and PNG hooks. Process-wide settings, so they need care. |
+| Version and layout manifest | 4 | 3 | 0 | 1 | Load-time checks depend on these. |
+| Allocator | 2 | 0 | 0 | 2 | Never. A JavaScript allocator called from native code adds risk and gains nothing. The caller-buffer calls avoid `ghostty_free`. |
+| WebAssembly only | 5 | 0 | 0 | 5 | Never. Not in the native library. |
+| **Total** | **216** | **38** | **146** | **32** | |
+
+## Callbacks
+
+| When | Which |
+|---|---|
+| First (4) | Reply to the program (`write_pty`), bell, title changed, size query |
+| Second (5) | Folder changed, colour scheme query, device attributes, render hold, reset |
+| When someone asks (8) | Clipboard read and write, notification, progress, program status, shell prompt marks, unknown sequence, window resize |
+| Needs the C helper (2) | Version query and enquiry. Their callbacks return a struct by value, which a Bun callback cannot do. Unset, the library reports "libghostty" for the first and sends nothing for the second |
+| Never (12) | 4 allocator, 3 reader and writer, 2 clipboard replies as bound types (the binding calls them), 3 process-wide hooks unless images are added |
+
+## Names, next to the Rust bindings
+
+The interface follows [libghostty-rs](https://github.com/uzaaft/libghostty-rs) 0.2.1 (MIT or Apache-2.0). Its names are reused, not its code. If code or documentation text is ever copied, its notice must be kept.
+
+| libghostty-rs | Here | When |
+|---|---|---|
+| `Terminal::new(cols, rows)` | `new Terminal(cols, rows)` | First |
+| `vt_write`, `resize`, `reset`, `scroll_viewport` | `vtWrite`, `resize`, `reset`, `scrollViewport` | First |
+| `mode`, `set_mode`, `Mode::...` | `mode`, `setMode`, `Mode....` | First |
+| `title()`, `cursor_x()`, `set_scrollback_max_lines()` and other values | Properties: `title`, `cursorX`, `scrollbackMaxLines` | First |
+| `on_pty_write`, `on_bell`, `on_title_changed`, `on_size` | `onPtyWrite`, `onBell`, `onTitleChanged`, `onSize`. The terminal is the first argument, as in Rust | First |
+| `RenderState::update`, `Snapshot`: `dirty`, `colors`, `cursor`, `clean` | The same names | First |
+| `RowIterator`, `next_dirty` | `snapshot.rows()`, `snapshot.dirtyRows()` | First |
+| `CellIterator`, `select(x)`, `graphemes_utf8`, `style`, `fg_color`, `bg_color` | `row.cells()`, `row.cell(x)`, then `text`, `style`, `fgColor`, `bgColor` | First |
+| `cells_raw` | `row.data`, four numbers per cell | First |
+| `grid_ref(Point)`, `GridRef`: `cell`, `row`, `style`, `graphemes`, `hyperlink_uri` | `gridRef(point)`, then `cell`, `row`, `style`, `text`, `hyperlinkUri` | First |
+| `Formatter`, `Format`, `Extras`, `format_alloc` | `Formatter`, `format()`, with `emit` and `extras` settings | First |
+| `error::Error` | `GhosttyError`, with the same names in `code` | First |
+| `track_grid_ref`, `Selection`, `Search`, `key`, `mouse`, `focus`, `paste` | The same names | Second |
+| `snapshot`, `osc`, `sgr`, `kitty`, `unicode`, `color` | The same names | When someone asks |
+| `alloc`, `get_multi` | None | Never |
+
+Cells are small objects that own their values, so they are safe to keep. A row is valid until the next `update()`, as in Rust.
+
+## Structs
+
+- 17 functions pass or return a struct by value. Two are in the first release (`terminal_scroll_viewport`, `terminal_grid_ref`), 6 come later, 9 are never bound.
+- Structs that start with a `size` field must have it set, so a newer library knows how much it may write.
+- The two packed types, the cell (`GhosttyCell`) and the style flags (`GhosttyStyleFlags`), have their bits read at load time.
+
+## Every function
+
+Names without the `ghostty_` prefix. **(H)** passes or returns a struct by value, so it needs the small C helper.
+
+**Terminal: create, feed, resize, settings**
+
+- First: `terminal_new`, `terminal_free`, `terminal_reset`, `terminal_resize`, `terminal_set`, `terminal_vt_write`, `terminal_scroll_viewport` (H), `terminal_get`, `terminal_grid_ref` (H)
+- Later: `terminal_vt_write_until`, `terminal_continuation_buf`, `terminal_compression_activity`, `terminal_compress`, `terminal_get_multi`, `terminal_grid_ref_track` (H), `terminal_point_from_grid_ref`
+- Never: `terminal_continuation_write` (H), `terminal_continuation_alloc`
+
+**Screen and cells**
+
+- First: `grid_ref_cell`, `grid_ref_row`, `grid_ref_graphemes`, `grid_ref_hyperlink_uri`, `grid_ref_style`, `render_state_new`, `render_state_free`, `render_state_update`, `render_state_clean`, `render_state_get`, `render_state_set`, `render_state_row_iterator_new`, `render_state_row_iterator_free`, `render_state_row_iterator_next`, `render_state_row_iterator_next_dirty`, `render_state_row_get`, `render_state_row_cells_new`, `render_state_row_cells_select`, `render_state_row_cells_get`, `render_state_row_cells_free`, `cell_get`, `row_get`
+- Later: `tracked_grid_ref_free`, `tracked_grid_ref_has_value`, `tracked_grid_ref_point`, `tracked_grid_ref_set` (H), `tracked_grid_ref_snapshot`, `render_state_begin_update`, `render_state_end_update`, `render_state_get_multi`, `render_state_row_get_multi`, `render_state_row_set`, `render_state_row_cells_next`, `render_state_row_cells_get_multi`, `render_state_image_iterator_new`, `render_state_image_iterator_free`, `render_state_image_iterator_next`, `render_state_image_get`, `render_state_image_get_multi`, `cell_get_multi`, `row_get_multi`
+- Never: `style_default`, `style_is_default`
+
+**Text, VT and HTML export**
+
+- First: `formatter_terminal_new`, `formatter_set`, `formatter_format_buf`, `formatter_free`
+- Never: `formatter_get`, `formatter_format` (H), `formatter_format_alloc`
+
+**Selection**
+
+- Later: `selection_gesture_event_new`, `selection_gesture_event_free`, `selection_gesture_event_set`, `selection_gesture_event`, `selection_gesture_new`, `selection_gesture_free`, `selection_gesture_reset`, `selection_gesture_get`, `selection_gesture_get_multi`, `terminal_select_word`, `terminal_select_word_between`, `terminal_select_line`, `terminal_select_all`, `terminal_select_output`, `terminal_selection_adjust`, `terminal_selection_order`, `terminal_selection_ordered`, `terminal_selection_contains` (H), `terminal_selection_equal`
+
+**Search**
+
+- Later: `search_new`, `search_free`, `search_tick`, `search_feed`, `search_run`, `search_select_next`, `search_select_prev`, `search_set`, `search_get`, `search_get_multi`
+
+**Key, mouse, focus and paste input**
+
+- Later: `focus_encode`, `key_encoder_new`, `key_encoder_free`, `key_encoder_set`, `key_encoder_set_from_terminal`, `key_encoder_encode`, `key_event_new`, `key_event_free`, `key_event_set_action`, `key_event_set_key`, `key_event_set_mods`, `key_event_set_consumed_mods`, `key_event_set_composing`, `key_event_set_utf8` (H), `key_event_set_unshifted_codepoint`, `key_event_set_win32` (H), `mouse_encoder_new`, `mouse_encoder_free`, `mouse_encoder_set`, `mouse_encoder_set_from_terminal`, `mouse_encoder_reset`, `mouse_encoder_encode`, `mouse_event_new`, `mouse_event_free`, `mouse_event_set_action`, `mouse_event_set_button`, `mouse_event_clear_button`, `mouse_event_set_mods`, `mouse_event_set_position` (H), `terminal_paste`, `paste_is_safe`, `paste_encode`
+- Never: `key_event_get_action`, `key_event_get_key`, `key_event_get_mods`, `key_event_get_consumed_mods`, `key_event_get_composing`, `key_event_get_utf8` (H), `key_event_get_unshifted_codepoint`, `key_event_get_win32` (H), `mouse_event_get_action`, `mouse_event_get_button`, `mouse_event_get_mods`, `mouse_event_get_position` (H)
+
+**Replies: colour scheme, size, modes**
+
+- Later: `color_scheme_report_encode`, `mode_report_encode`, `size_report_encode`
+
+**OSC and SGR parsing**
+
+- Later: `osc_new`, `osc_free`, `osc_reset`, `osc_set`, `osc_next`, `osc_end`, `osc_command_type`, `osc_command_data`, `sgr_new`, `sgr_free`, `sgr_reset`, `sgr_set_params`, `sgr_next`, `sgr_attribute_tag`, `sgr_attribute_value`
+- Never: `sgr_unknown_full` (H), `sgr_unknown_partial` (H)
+
+**Snapshot**
+
+- Later: `snapshot_encode_buf`, `snapshot_decoder_new_buf`, `snapshot_decoder_free`, `snapshot_decoder_set`, `snapshot_decoder_ready`, `snapshot_decoder_next`, `snapshot_decoder_decode`, `snapshot_decoder_get`, `snapshot_decoder_get_multi`
+- Never: `snapshot_encode` (H), `snapshot_encode_alloc`, `snapshot_decoder_new` (H)
+
+**Kitty graphics**
+
+- Later: `kitty_graphics_get`, `kitty_graphics_animation_tick`, `kitty_graphics_image`, `kitty_graphics_image_get`, `kitty_graphics_image_get_multi`, `kitty_graphics_placement_iterator_new`, `kitty_graphics_placement_iterator_free`, `kitty_graphics_placement_iterator_set`, `kitty_graphics_placement_next`, `kitty_graphics_placement_get`, `kitty_graphics_placement_get_multi`, `kitty_graphics_placement_rect`, `kitty_graphics_placement_pixel_size`, `kitty_graphics_placement_grid_size`, `kitty_graphics_placement_viewport_pos`, `kitty_graphics_placement_source_rect`, `kitty_graphics_placement_render_info`
+
+**Colour and Unicode helpers**
+
+- Later: `color_rgb_get`, `color_parse_x11`, `color_parse`, `color_parse_palette_entry`, `color_palette_default`, `color_palette_generate`, `color_luminance`, `color_perceived_luminance`, `color_contrast`, `color_x11_names`, `color_x11_name_count`, `unicode_codepoint_width`, `unicode_grapheme_width`
+
+**System hooks**
+
+- Later: `sys_set`, `sys_log_stderr`
+
+**Version and layout manifest**
+
+- First: `build_info`, `version`, `type_json`
+- Never: `sized_init`
+
+**Allocator**
+
+- Never: `alloc`, `free`
+
+**WebAssembly only**
+
+- Never: `wasm_alloc`, `wasm_free`, `wasm_alloc_opaque`, `wasm_free_opaque`, `wasm_take_opaque`
