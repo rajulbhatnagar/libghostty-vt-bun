@@ -1,8 +1,7 @@
 import { JSCallback, type Pointer } from "bun:ffi";
 import { check, checkInteger, GhosttyError } from "./error.ts";
+import { CALLBACKS, TerminalOption } from "./generated.ts";
 import { native, slot, takeHandle } from "./library.ts";
-
-const OPT_BELL = 3;
 
 /** One call into the library that may run callbacks. Calls nest when a callback feeds another terminal. */
 interface Call {
@@ -28,7 +27,7 @@ function bellPointer(): Pointer {
     } catch (error) {
       (call.errors ??= []).push(error);
     }
-  }, { args: ["ptr", "ptr"], returns: "void" });
+  }, CALLBACKS.TerminalBellFn);
   return bell.ptr!;
 }
 
@@ -122,7 +121,7 @@ export class Terminal {
   onBell(callback: ((terminal: Terminal) => void) | null): void {
     const handle = this.#changeable();
     if (callback !== null && typeof callback !== "function") throw new GhosttyError("InvalidValue", "onBell takes a function or null");
-    check(native().symbols.ghostty_terminal_set(handle, OPT_BELL, callback === null ? null : bellPointer()), "onBell");
+    check(native().symbols.ghostty_terminal_set(handle, TerminalOption.BELL, callback === null ? null : bellPointer()), "onBell");
     this.#onBell = callback;
   }
 

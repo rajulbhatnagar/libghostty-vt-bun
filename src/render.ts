@@ -1,16 +1,19 @@
 import { ptr, toArrayBuffer, type Pointer } from "bun:ffi";
-import { check, checkInteger, GhosttyError, OUT_OF_SPACE } from "./error.ts";
+import { check, checkInteger, GhosttyError } from "./error.ts";
+import * as c from "./generated.ts";
 import type { BitField } from "./layout.ts";
 import { native, slot, takeHandle, type Library } from "./library.ts";
 import { claimReader, terminalHandle, type Terminal } from "./terminal.ts";
 
-// Keys and values from the library's headers, which it promises not to change within 1.x.
-const DATA_DIRTY = 3, DATA_ROW_ITERATOR = 4, DATA_COLORS = 19;
-const DIRTY_FALSE = 0, DIRTY_FULL = 2;
-const ROW_CELLS = 3, ROW_CELLS_RAW = 5;
-const CELL_STYLE = 2, CELL_GRAPHEMES_UTF8 = 9;
-const TAG_GRAPHEME = 1, TAG_BG_PALETTE = 2, TAG_BG_RGB = 3;
-const COLORS_SIZE = 792, COLORS_PALETTE = 18, PALETTE_SIZE = 256 * 3;
+// What the loops over cells use. Looking a number up in its table for every cell is measurably slower.
+const { CELLS: ROW_CELLS, CELLS_RAW: ROW_CELLS_RAW } = c.RenderStateRowData;
+const { STYLE: CELL_STYLE, GRAPHEMES_UTF8: CELL_GRAPHEMES_UTF8 } = c.RenderStateRowCellsData;
+const { CODEPOINT: TAG_CODEPOINT, CODEPOINT_GRAPHEME: TAG_GRAPHEME, BG_COLOR_PALETTE: TAG_BG_PALETTE, BG_COLOR_RGB: TAG_BG_RGB } = c.CellContentTag;
+const { fg_color: STYLE_FG, bg_color: STYLE_BG, underline_color: STYLE_UNDERLINE_COLOR, flags: STYLE_FLAGS } = c.Style;
+const { tag: COLOR_TAG, value: COLOR_VALUE } = c.StyleColor;
+const { NONE: COLOR_IS_NONE, PALETTE: COLOR_IS_PALETTE } = c.StyleColorTag;
+const { r: RED, g: GREEN, b: BLUE } = c.ColorRgb;
+const PALETTE_SIZE = 256 * c.ColorRgb.SIZE;
 
 // How `Row.data` packs a color and the flags. Documented on `Row.data`.
 const COLOR_PALETTE = 1 << 24, COLOR_RGB = 2 << 24;
@@ -183,11 +186,11 @@ const forgotten = new FinalizationRegistry<Handles>(free);
 
 // Scratch space the library writes into. Safe to share, because nothing here can run a callback.
 const number = new Uint16Array(new ArrayBuffer(8));
-const view = new BigUint64Array(new ArrayBuffer(16));
-const style = new Uint8Array(new ArrayBuffer(16));
-const colors = new Uint8Array(new ArrayBuffer(COLORS_SIZE));
-new BigUint64Array(colors.buffer, 0, 1)[0] = BigInt(COLORS_SIZE);
-const textBuffer = new BigUint64Array(new ArrayBuffer(24));
+const view = new BigUint64Array(new ArrayBuffer(c.CellsView.SIZE));
+const style = new Uint8Array(new ArrayBuffer(c.Style.SIZE));
+const colors = new Uint8Array(new ArrayBuffer(c.RenderStateColors.SIZE));
+new BigUint64Array(colors.buffer, c.RenderStateColors.size, 1)[0] = BigInt(c.RenderStateColors.SIZE);
+const textBuffer = new BigUint64Array(new ArrayBuffer(c.Buffer.SIZE));
 let text = new Uint8Array(new ArrayBuffer(64)); // Grows when a cell needs more.
 const decoder = new TextDecoder();
 
@@ -246,9 +249,9 @@ export class RenderState {
       throw error;
     }
     const state = this.#handles.state!;
-    check(symbols.ghostty_render_state_get(state, DATA_DIRTY, number), "update");
+    check(symbols.ghostty_render_state_get(state, c.RenderStateData.DIRTY, number), "update");
     const dirty = number[0]!; // An int, but its values fit in the first half.
-    if (dirty !== DIRTY_FALSE || !this.#copied) this.#copy(state, dirty === DIRTY_FULL || !this.#copied);
+    if (dirty !== c.RenderStateDirty.FALSE || !this.#copied) this.#copy(state, dirty === c.RenderStateDirty.FULL || !this.#copied);
     const changed: Row[] = [];
     if (this.#dirty.size !== 0) for (const row of this.#rows) if (this.#dirty.has(row.y)) changed.push(row);
     const snapshot = new Snapshot(this.#rows, changed, this.#clean);
@@ -292,12 +295,12 @@ export class RenderState {
     if (all) {
       // A new size or palette always makes the library report every row as changed.
       this.#dirty.clear();
-      check(symbols.ghostty_render_state_get(state, DATA_COLORS, colors), "update");
+      check(symbols.ghostty_render_state_get(state, c.RenderStateData.COLORS, colors), "update");
       this.#readPalette();
     }
     const rows: Row[] = [];
     if (!all) for (const row of this.#rows) rows.push(row);
-    check(symbols.ghostty_render_state_get(state, DATA_ROW_ITERATOR, ptr(this.#addresses)), "update");
+    check(symbols.ghostty_render_state_get(state, c.RenderStateData.ROW_ITERATOR, ptr(this.#addresses)), "update");
     while (all ? symbols.ghostty_render_state_row_iterator_next(iterator) : symbols.ghostty_render_state_row_iterator_next_dirty(iterator, number)) {
       const y = all ? rows.length : number[0]!;
       rows[y] = new Row(y, copyRow(symbols, layout, iterator!, cells!, ptr(this.#addresses, 8), this.#palette));
@@ -312,11 +315,11 @@ export class RenderState {
   #readPalette(): void {
     const old = this.#paletteBytes;
     let same = old.length === PALETTE_SIZE;
-    for (let i = 0; same && i < PALETTE_SIZE; i++) same = old[i] === colors[COLORS_PALETTE + i];
+    for (let i = 0; same && i < PALETTE_SIZE; i++) same = old[i] === colors[c.RenderStateColors.palette + i];
     if (same) return;
     const bytes = new Uint8Array(PALETTE_SIZE);
     const palette: Rgb[] = [];
-    for (let i = 0; i < PALETTE_SIZE; i++) bytes[i] = colors[COLORS_PALETTE + i]!;
+    for (let i = 0; i < PALETTE_SIZE; i++) bytes[i] = colors[c.RenderStateColors.palette + i]!;
     for (let i = 0; i < PALETTE_SIZE; i += 3) palette.push({ r: bytes[i]!, g: bytes[i + 1]!, b: bytes[i + 2]! });
     this.#paletteBytes = bytes;
     this.#palette = palette;
@@ -331,9 +334,9 @@ const read = (low: number, high: number, f: BitField): number =>
 function copyRow(symbols: Library["symbols"], layout: Library["layout"], iterator: Pointer, cells: Pointer, cellsAddress: Pointer, palette: readonly Rgb[]): RowCopy {
   check(symbols.ghostty_render_state_row_get(iterator, ROW_CELLS_RAW, view), "update");
   check(symbols.ghostty_render_state_row_get(iterator, ROW_CELLS, cellsAddress), "update");
-  const cols = Number(view[1]);
+  const cols = Number(view[c.CellsView.len / 8]);
   // The library's own memory, valid until its next update. It is not kept.
-  const words = new Uint32Array(toArrayBuffer(Number(view[0]) as Pointer, 0, cols * 8));
+  const words = new Uint32Array(toArrayBuffer(Number(view[c.CellsView.ptr / 8]) as Pointer, 0, cols * 8));
   const data = new Uint32Array(cols * PER_CELL);
   const codepoint = layout.cell.codepoint;
   const { word, shift, mask, highMask } = codepoint;
@@ -357,13 +360,13 @@ function copyRow(symbols: Library["symbols"], layout: Library["layout"], iterato
         else {
           check(symbols.ghostty_render_state_row_cells_select(cells, x), "update");
           check(symbols.ghostty_render_state_row_cells_get(cells, CELL_STYLE, style), "update");
-          fg = readColor(0);
-          bg = readColor(4);
-          flags = readFlags(layout) | (style[8] === 0 ? 0 : UNDERLINE_COLOR);
+          fg = readColor(STYLE_FG);
+          bg = readColor(STYLE_BG);
+          flags = readFlags(layout) | (style[STYLE_UNDERLINE_COLOR + COLOR_TAG] === COLOR_IS_NONE ? 0 : UNDERLINE_COLOR);
         }
       }
       cellFlags = flags | (read(low, high, layout.cell.wide) << WIDE_SHIFT) | (tag === TAG_GRAPHEME ? JOINED : 0);
-      if (tag !== 0 || (flags & UNDERLINE_COLOR) !== 0) special = true;
+      if (tag !== TAG_CODEPOINT || (flags & UNDERLINE_COLOR) !== 0) special = true;
     }
     data[n] = inLow ? (low >>> shift) & mask : read(low, high, codepoint);
     data[n + 1] = fg;
@@ -397,7 +400,7 @@ function copySpecial(copy: RowCopy, words: Uint32Array, symbols: Library["symbol
         lastId = id;
         select(x);
         check(symbols.ghostty_render_state_row_cells_get(cells, CELL_STYLE, style), "update");
-        underlineColor = readColor(8);
+        underlineColor = readColor(STYLE_UNDERLINE_COLOR);
       }
       (copy.underlineColors ??= new Map()).set(x, underlineColor);
     }
@@ -406,16 +409,16 @@ function copySpecial(copy: RowCopy, words: Uint32Array, symbols: Library["symbol
 
 /** A GhosttyStyleColor in the packing of `Row.data`. */
 function readColor(offset: number): number {
-  const tag = style[offset]!;
-  if (tag === 0) return 0;
-  if (tag === 1) return COLOR_PALETTE | style[offset + 1]!;
-  return COLOR_RGB | (style[offset + 1]! << 16) | (style[offset + 2]! << 8) | style[offset + 3]!;
+  const tag = style[offset + COLOR_TAG]!, value = offset + COLOR_VALUE;
+  if (tag === COLOR_IS_NONE) return 0;
+  if (tag === COLOR_IS_PALETTE) return COLOR_PALETTE | style[value]!;
+  return COLOR_RGB | (style[value + RED]! << 16) | (style[value + GREEN]! << 8) | style[value + BLUE]!;
 }
 
 /** The style bits in the packing of `Row.data`. Real screens use few combinations, so each is worked out once. */
 const knownFlags = new Map<number, number>();
 function readFlags(layout: Library["layout"]): number {
-  const raw = style[12]! | (style[13]! << 8);
+  const raw = style[STYLE_FLAGS]! | (style[STYLE_FLAGS + 1]! << 8);
   if (raw === 0) return 0;
   let flags = knownFlags.get(raw);
   if (flags === undefined) {
@@ -429,11 +432,11 @@ function readFlags(layout: Library["layout"]): number {
 /** The text of the selected cell, however many code points it has. */
 function readText(symbols: Library["symbols"], cells: Pointer): string {
   for (;;) {
-    textBuffer[0] = BigInt(ptr(text));
-    textBuffer[1] = BigInt(text.length);
+    textBuffer[c.Buffer.ptr / 8] = BigInt(ptr(text));
+    textBuffer[c.Buffer.cap / 8] = BigInt(text.length);
     const result = symbols.ghostty_render_state_row_cells_get(cells, CELL_GRAPHEMES_UTF8, textBuffer);
-    const length = Number(textBuffer[2]);
-    if (result !== OUT_OF_SPACE || length <= text.length) {
+    const length = Number(textBuffer[c.Buffer.len / 8]);
+    if (result !== c.Result.OUT_OF_SPACE || length <= text.length) {
       check(result, "update");
       return String(decoder.decode(text.subarray(0, length)));
     }
