@@ -1,17 +1,16 @@
-// Times update() and reading every cell on a full 120x40 screen. Run it both ways:
+// Times reading and exporting a full 120x40 screen. Run it both ways:
 //   bun test/bench.ts
-//   bun compile --outfile=build/bench test/bench.ts && build/bench prebuilds/linux-x64/libghostty-vt.so
-import { loadLibrary, RenderState, Terminal, type Snapshot } from "../src/index.ts";
+//   bun compile --outfile=build/bench test/bench.ts && build/bench
+import { Formatter, RenderState, Terminal, type Snapshot } from "../src/index.ts";
 
 const COLS = 120, ROWS = 40;
-if (process.argv[2] !== undefined) loadLibrary(process.argv[2]);
 let sink = 0;
 
 /** The median time of `run` in microseconds, after a warm-up. `before` runs untimed. */
 function median(run: () => void, before: () => void = () => {}): number {
   const times: number[] = [];
   const end = performance.now() + 700;
-  for (let i = 0; i < 500 || performance.now() < end; i++) {
+  for (let i = 0; performance.now() < end || i < 320; i++) {
     before();
     const start = performance.now();
     run();
@@ -44,6 +43,13 @@ results["every cell: text, fgColor, bold"] = median(() => {
 results["every cell, from row.data"] = median(() => {
   for (const { data } of snapshot.rows) for (let n = 0; n < data.length; n += 4) sink += data[n]! + data[n + 1]! + (data[n + 3]! & 1);
 });
+// Many at a time, because one is shorter than the clock can tell.
+const each = (count: number, run: (i: number) => void): number => Math.round((median(() => { for (let i = 0; i < count; i++) run(i); }) / count) * 1000) / 1000;
+results["gridRef() and its text"] = each(200, (i) => { sink += terminal.gridRef({ space: "active", x: i % COLS, y: i % ROWS }).text.length; });
+results["gridRef() and its cell's color"] = each(200, (i) => { sink += terminal.gridRef({ space: "active", x: i % COLS, y: i % ROWS }).cell.fgColor?.r ?? 0; });
+results["terminal.cursorX"] = each(1000, () => { sink += terminal.cursorX; });
+results["text()"] = median(() => { sink += terminal.text().length; });
+results["vt()"] = median(() => { sink += terminal.vt().length; });
 let i = 0;
 results["write a character, update(), read its row"] = median(() => {
   terminal.vtWrite(`\x1b[5;5H${i++ % 10}`);
@@ -54,8 +60,15 @@ results["write a character, update(), read its row"] = median(() => {
 results["update(), nothing changed"] = median(() => { sink += state.update(terminal).rows.length; });
 results["update(), a new color in every cell"] = full(colorful);
 results["update(), every cell a family emoji"] = full(emoji);
+{
+  using long = new Terminal(COLS, ROWS);
+  long.scrollbackMaxBytes = null;
+  for (let line = 0; line < 10_000; line++) long.vtWrite(`\x1b[3${line % 8}m${"some words ".repeat(8)}\r\n`);
+  using formatter = new Formatter(long);
+  results["a Formatter, 10,000 lines of history"] = median(() => { sink += formatter.format().length; });
+}
 const chunk = new TextEncoder().encode("\x1b[1;32mok\x1b[0m \x1b[38;5;208mpath/to/file\x1b[0m:\x1b[2m12\x1b[22m message text\r\n".repeat(800)).slice(0, 65536);
 const perWrite = median(() => terminal.vtWrite(chunk));
-for (const [name, time] of Object.entries(results)) console.log(`${name.padEnd(44)}${time.toFixed(1).padStart(8)} us`);
-console.log(`${"vtWrite, colored text in 64 KB pieces".padEnd(44)}${(chunk.length / perWrite).toFixed(0).padStart(8)} MB/s`);
+for (const [name, time] of Object.entries(results)) console.log(`${name.padEnd(44)}${time.toFixed(time < 10 ? 2 : 1).padStart(9)} us`);
+console.log(`${"vtWrite, colored text in 64 KB pieces".padEnd(44)}${(chunk.length / perWrite).toFixed(0).padStart(6)} MB/s`);
 if (sink === 0) console.log("nothing was read");

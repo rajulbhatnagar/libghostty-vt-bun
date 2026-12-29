@@ -27,7 +27,7 @@ It does not change the public interface, but it settles it: nothing that reads a
 
 **Before publishing:** ask about the name (section 10). The licence is settled: MIT.
 
-**Done so far:** step 1, on Linux x64. What building it changed in this plan is marked "step 1" below.
+**Done so far:** steps 1 to 3. Step 4 is built, and its workflow has yet to run on the other platforms. What building them changed in this plan is marked with the step, such as "step 1", below.
 
 ## Choices for the owner
 
@@ -66,7 +66,7 @@ None makes this unnecessary. For text only, and if an old version is fine, `libg
 
 ## 3. What to bind
 
-216 functions, 87 enums, 63 structs, 31 callback types. **First 38, later 146, never 32.** [SURFACE.md](SURFACE.md) lists every one with the reason.
+216 functions, 87 enums, 63 structs, 31 callback types. **First 38, second 68, when someone asks 78, never 32.** [SURFACE.md](SURFACE.md) lists every one with the reason.
 
 - **First:** terminal, screen and cells, single cells anywhere in history, scrolling, export, modes, and four callbacks (replies, bell, title, size).
 - **Second:** keys, mouse, paste, selection, search.
@@ -75,13 +75,14 @@ None makes this unnecessary. For text only, and if an old version is fine, `libg
 
 ## 4. How the code is made
 
-A script reads the C headers for functions, and the library's JSON description for structs, enums and keys. Its output is committed, so changes show in review.
+A script, `scripts/generate.ts`, reads the C headers for functions, and the library's JSON description for structs, enums and keys. Its output, `src/generated.ts`, is committed, so changes show in review. It covers every function marked "First" or "Second" in [SURFACE.md](SURFACE.md) (step 2).
 
-- **Structs and enums:** taken from the description, which is identical on Linux x64 and Mac arm64.
+- **Structs and enums:** taken from the description, which is identical on Linux x64 and Mac arm64. The source carries it as a file, so neither the generator nor the comparison needs a build (step 2). A test compares the committed numbers with what the loaded library reports.
+- **Modes and flags:** the description does not have the terminal modes, or flags such as the key modifiers. They are `#define`s, and come from the headers (step 2).
 - **Cell bits:** read when the library loads, because the library does not promise they stay put.
 - **64-bit numbers and strings:** sizes become ordinary numbers after a range check, opaque ids stay `BigInt`, strings are copied at once.
-- **Structs passed by value:** Bun cannot do this. A 6 KB C helper does, for 2 functions at first and 8 in all.
-- **New library version:** regenerate and read the difference. Additions pass, anything removed or changed fails. 1.0.2 to 1.1.0 adds 2 functions, 1 struct and 3 keys.
+- **Structs passed by value:** Bun cannot do this. A C helper of 2 KB does, for 2 functions at first and 8 in all. It is given the address of the library's function, so it is not tied to one build of the library (step 3).
+- **New library version:** `bun run compare 1.0.2 1.1.0` reads the difference. Additions pass, anything removed or changed fails. That one adds 2 functions, 1 struct, 3 keys and 1 mode. Two things are not failures (step 2): cell bits that move, because they are read at load, and a struct that starts with its own size and grows, because the library writes no more than the size it is given.
 - **At load:** refuse another major version or an older minor one.
 
 ## 5. The TypeScript interface
@@ -92,6 +93,7 @@ A script reads the C headers for functions, and the library's JSON description f
 import { Formatter, RenderState, Terminal } from "libghostty-vt-bun";
 
 using terminal = new Terminal(80, 24);
+terminal.scrollbackMaxBytes = 50_000_000;                     // both limits, or the smaller one wins
 terminal.scrollbackMaxLines = 10_000;
 terminal.onPtyWrite((terminal, data) => child.write(data));   // answers to the program
 terminal.onTitleChanged((terminal) => rename(terminal.title));
@@ -116,7 +118,7 @@ formatter.format();
 | In Rust | Here | Why |
 |---|---|---|
 | Row and cell iterators call the library for every cell | Plain `for` loops over our copy | Per-cell calls are slow under AOT |
-| The compiler rejects a reference used too late | Checked when used, and it throws | A stale grid reference reads freed memory, and the library cannot tell |
+| The compiler rejects a reference used too late | Checked when used, and it throws | A stale grid reference reads freed memory, and the library cannot tell. So every changing call counts, and so does the end of every callback: one kept from a callback is stale after it (step 3) |
 | `snapshot.rows()` is the number of rows, and a row dies with the next update | `snapshot.rows` is an array of rows. A snapshot and its rows never change, so they can be kept (step 1) | Each changed row is copied into its own array, so nothing needs to be marked stale |
 | Two render states on one terminal miss each other's changes | Each sees every change (step 1) | The library marks a change as seen for everyone. Switching readers copies the whole screen again |
 | `Result` values | Exceptions with the same error names | Normal in JavaScript |
@@ -124,9 +126,22 @@ formatter.format();
 | A panic in a callback ends the process | The error is thrown again when the outer call returns | Bun allows it |
 | Custom allocators | Left out | Risk without gain |
 
-**Added:** `terminal.text()` and `terminal.vt()` for the visible screen only, because a formatter includes all history by default. `row.data` gives the raw numbers for fast drawing.
+**Added:** `terminal.text()` for the visible screen and `terminal.vt()` for the one the program draws on, because a formatter includes all history by default. `row.data` gives the raw numbers for fast drawing.
 
-**Kept, with a trap:** history has a line limit and a byte limit, and the smaller one wins. Raise both.
+**What `vt()` does beyond the library's export (step 3):**
+- It sends only the colours the program changed. The library sends all 256, which would replace the other terminal's theme, and does not send changed default colours.
+- It joins the rows of a long line only when the other terminal is sure to wrap it in the same places. Always joining moved text in about 1 of 5 made-up screens, and never joining forgets which rows belong together.
+- It always writes the modes that `setDefaultMode` touched, and wrapping. The library writes only those that differ from this terminal's own defaults, which the other one may not share.
+- It cannot restore the history, the other screen, the title, or the cursor's shape. Joined emoji can come apart if the program changed how they join after printing them.
+
+**What `reset()` does beyond the library's (step 3):** it ends a sequence cut off in the middle, which would swallow the next output, and drops the default colours that the program chose.
+
+**Kept, with a trap:** history has a line limit and a byte limit, and the smaller one wins. Raise both. The byte limit starts at 10,000, a few hundred rows. The line limit is rough: the library drops whole blocks, so a limit of 100 kept anywhere from 1 to 573 rows (step 3).
+
+**Gaps in the library (step 3):**
+- When a program changes a default colour, nothing is reported as changed. So `update()` compares those colours itself, and `snapshot.dirty` is then `"full"`.
+- Its render state takes the text and background colours only when both are set, and keeps them after they are gone. So those two are read from the terminal.
+- Its export puts the cursor on the wrong row when origin mode is on and the cursor is outside the scrolling region: about 12 of 9,500 made-up screens. Not worked around.
 
 | Risk | What stops it |
 |---|---|
@@ -158,7 +173,17 @@ formatter.format();
 | The same from `row.data` | 8 us | 7 us |
 | Write one character, `update()`, read its row | 2 to 3 us | 4 to 5 us |
 
-It is slower than the throwaway version because it does more: each row gets its own memory so that it never changes, bit positions come from the library, and coloured blanks and underline colours are read too. With those taken out, it was as fast.
+**What step 3 added:**
+
+| | JIT | AOT |
+|---|---:|---:|
+| `update()`, nothing changed, with the cursor and colours | 0.3 us | 0.6 us |
+| One `gridRef` and its text | 0.5 us | 0.7 us |
+| `text()` | 15 us | 15 to 17 us |
+| `vt()` | 51 to 54 us | 64 to 66 us |
+| A `Formatter` over 10,000 lines of history | 3.2 ms | 3.3 ms |
+
+Step 1 is slower than the throwaway version because it does more: each row gets its own memory so that it never changes, bit positions come from the library, and coloured blanks and underline colours are read too. With those taken out, it was as fast.
 
 A frame at 60 Hz is 16,700 us. The slowest case found was a screen full of family emoji, 1,000 to 1,400 us under AOT. A frame reader in our own C could replace the inside of `update()` later without changing the interface. Numbers are in [trial.md](trial.md).
 
@@ -170,22 +195,23 @@ A frame at 60 Hz is 16,700 us. The slowest case found was a screen full of famil
 | Mac arm64, Intel | Our build. The official file is static, and Bun needs a dynamic one | Our build |
 | Windows x64, arm64 | Official DLL, checked against the signed checksums (2.7 and 2.2 MB). Upstream never runs the arm64 one | Our build |
 
-- **Building:** Zig 0.17 on this one Linux machine built all four Linux files, both Mac files and Windows x64, 1.9 to 2.5 MB and about 3 minutes each. The helper built for all eight. Only Linux x64 (glibc) was loaded, so step 4 starts by loading the Mac arm64 file on a real Mac.
+- **Building:** `scripts/build-library.ts` makes every file on one Linux machine with Zig 0.17, 1.9 to 2.7 MB each and about 3 minutes for each library built from source. The same source and Zig give the same bytes, so `native/checksums.txt` records them and the workflow checks them (step 4).
 - **Trust:** check the source's signature before building, and publish our own checksums.
-- **Finding it:** a path from the caller, then the bundled file, then a clear error. No download at install.
-- **Compiled programs:** library and helper both load when embedded, with the JIT and under AOT (Linux x64). They must be imported by fixed paths, so each platform gets its own import. `bun compile` builds only for the machine it runs on.
+- **Finding it:** a path from the caller, then the file that comes with the package, then a clear error. No download at install.
+- **Compiled programs:** both files are embedded without any step by the user (step 4). They must be imported by fixed paths, so each platform has a module of its own, `src/platforms/<name>.ts`, that imports its two files. The bundler drops the branches of other systems and processors. It cannot tell glibc from musl, so a Linux program carries both, about 2.5 MB more, and picks one when it starts. `bun compile` builds only for the machine it runs on. `bun build --compile` can build for others, and then embeds the files of its target.
+- **glibc or musl:** Bun's own process report names the glibc version it runs with. None means musl (step 4).
 - **Types:** ship JavaScript with declarations. AOT type-checks TypeScript, and an error in our source would stop a user's build.
 
 ## 8. Tests and automation
 
 - **Both ways:** every test under `bun test` and `bun test --aot`, plus one real compiled program per platform, because `bun test --aot` does not cover embedded files.
 - **Layout:** the generated file against what the loaded library reports.
-- **Same engine, other route:** the same bytes through the official WebAssembly file. A different cell is a bindings bug.
-- **Known-good terminal:** xterm.js on its public test files, with a list of accepted differences.
+- **Same engine, other route:** the same bytes through the official WebAssembly file, for recordings of a shell, `less`, `vim`, and `tmux`, and for made-up output. A different cell is a bindings bug (step 3).
 - **Round trip:** replay `vt()` into a second terminal and compare.
+- **Dropped: xterm.js (step 3).** It is another engine, so a difference would say something about Ghostty's engine, not about these bindings. The WebAssembly file finds every bindings bug it could.
 - **Memory and misuse:** thousands of terminals with callbacks, closed and forgotten. Each mistake in section 5 runs in its own process and must throw, not crash.
 
-GitHub runners cover all of it: `ubuntu-24.04`, `ubuntu-24.04-arm`, `macos-15`, `macos-15-intel`, `windows-2025`, `windows-11-arm`, with Alpine containers for musl. Private repositories pay once the included minutes run out, so run Mac and Windows only for releases until it is public.
+GitHub runners cover all of it: `ubuntu-24.04`, `ubuntu-24.04-arm`, `macos-15`, `macos-15-intel`, `windows-2025`, `windows-11-arm`, with Alpine containers for musl. These are standard runners, free for a public repository. [The workflow](../.github/workflows/test.yml) builds every file on Linux, then runs the same tests on each platform. It has read-only permissions, no secrets, and every action pinned to a commit (step 4).
 
 ## 9. Packaging and versions
 
@@ -204,9 +230,9 @@ Sizes are rough lines with tests, not counting generated code.
 | # | Step | Proof it is done | Size |
 |---|---|---|---:|
 | 1 | **Done.** Linux x64, by hand: `Terminal` and `RenderState`: create, write, read cells, bell, free | Passes with the JIT and AOT. Misuse throws. 5,000 cycles do not grow memory | 600 planned, 1,600 as built |
-| 2 | Generator replaces the hand-written tables | Step 1 still passes. 1.0.2 to 1.1.0 shows only additions | 500 |
-| 3 | Rest of the first release, with the helper | Every cell matches WebAssembly on recorded programs, and the round trip passes. Stale references throw | 1,000 |
-| 4 | Other platforms, Mac arm64 first | Same tests on all eight, and a compiled program runs on each | 700 |
+| 2 | **Done.** Generator replaces the hand-written tables | Step 1 still passes. 1.0.2 to 1.1.0 shows only additions | 500 planned, 800 as built |
+| 3 | **Done.** Rest of the first release, with the helper | Every cell matches WebAssembly on recorded programs, and the round trip passes. Stale references throw | 1,000 planned, 2,800 as built |
+| 4 | **Built, passes on Linux x64 with glibc and musl.** Other platforms, Mac arm64 first | Same tests on all eight, and a compiled program runs on each | 700 |
 | 5 | Automation and packaging, nothing published | The package installs and works on a clean machine | 300 |
 | 6 | Settle section 10, then publish 0.1.0 | The library's notices ship with its files, name question asked, and the owner publishes | - |
 | 7 | Keys, mouse, paste, selection, search | A test drives `vim` using only this package | 900 |

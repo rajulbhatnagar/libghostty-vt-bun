@@ -1,9 +1,11 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, extname, join } from "node:path";
+import { currentPlatform, nativeFiles, PLATFORMS } from "../src/platform.ts";
 
-const library = join(import.meta.dir, "..", "prebuilds", "linux-x64", "libghostty-vt.so");
+const { library, helper } = nativeFiles();
+const allBuilt = Object.entries(PLATFORMS).every(([platform, files]) => Object.values(files).every((file) => existsSync(join(import.meta.dir, "..", "prebuilds", platform, file))));
 const misuse = join(import.meta.dir, "misuse.ts");
 const work = mkdtempSync(join(tmpdir(), "libghostty-vt-bun-"));
 afterAll(() => rmSync(work, { recursive: true, force: true }));
@@ -14,19 +16,21 @@ function run(command: string[]): { code: number | null; signal: string | number 
   return { code: result.exitCode, signal: result.signalCode, out };
 }
 
-function compile(source: string, name: string): string {
-  const outfile = join(work, name);
-  const result = run([process.execPath, "compile", `--outfile=${outfile}`, source]);
+/** A program of its own, compiled ahead of time or, with `build --compile`, with the JIT inside. */
+function compile(source: string, name: string, command = ["compile"]): string {
+  const outfile = join(work, process.platform === "win32" ? `${name}.exe` : name);
+  const result = run([process.execPath, ...command, `--outfile=${outfile}`, source]);
   if (result.code !== 0) throw new Error(result.out);
   return outfile;
 }
 
-beforeAll(() => { compile(misuse, "misuse"); }, 60_000);
+let compiledMisuse = "";
+beforeAll(() => { compiledMisuse = compile(misuse, "misuse"); }, 60_000);
 
-const commands = { JIT: [process.execPath, misuse], AOT: [join(work, "misuse")] };
+const commands = { JIT: () => [process.execPath, misuse], AOT: () => [compiledMisuse] };
 
 describe.each(["JIT", "AOT"] as const)("in its own process, %s", (mode) => {
-  const outcome = (name: string, path = library) => run([...commands[mode], path, name]);
+  const outcome = (name: string, path = library, helperPath = helper) => run([...commands[mode](), path, helperPath, name]);
 
   test.each([
     ["use after close", "Closed,Closed,Closed,Closed"],
@@ -43,6 +47,18 @@ describe.each(["JIT", "AOT"] as const)("in its own process, %s", (mode) => {
     ["small array shrunk in bell", "0 left, screen abtail"],
     ["large array shrunk in bell", "0 left, screen abtail"],
     ["large array given away in bell", "0 left, screen abtail"],
+    ["everything after close", `${Array(42).fill("Closed").join()}`],
+    ["changes in every callback", Array(4 * 15).fill("InCallback").join()],
+    ["stale references", "Stale,Stale,Stale,Stale,Stale,Closed"],
+    ["reference to freed history", "Stale, after the library freed its memory"],
+    ["reference kept from one callback to the next", "l,Stale,Stale,no error"],
+    ["bad points", Array(12).fill("InvalidValue").join()],
+    ["bad scrolling", Array(9).fill("InvalidValue").join()],
+    ["bad values", Array(24).fill("InvalidValue").join()],
+    ["bad answers to a size query", "InvalidValue,InvalidValue,InvalidValue,no error"],
+    ["values that close the terminal while they are read", "Closed,Closed,Closed,Closed"],
+    ["formatter misuse", "Closed,Closed,Closed,no error,Closed,InvalidValue,InvalidValue,InvalidValue,InvalidValue,InvalidValue"],
+    ["a second library or helper", "Library,Library,no error"],
   ])("%s", (name, expected) => {
     expect(outcome(name)).toEqual({ code: 0, signal: undefined, out: expected });
   });
@@ -66,6 +82,13 @@ describe.each(["JIT", "AOT"] as const)("in its own process, %s", (mode) => {
     expect(after - before).toBeLessThan(30);
   }, 60_000);
 
+  test("forgotten formatters are freed, before or after their terminals", () => {
+    const { before, after, freed } = JSON.parse(outcome("3000 forgotten formatters").out);
+    console.log(`${mode}: ${freed} of 3,500 forgotten formatters freed, ${before} MB before, ${after} MB after`);
+    expect(freed).toBeGreaterThan(3400);
+    expect(after - before).toBeLessThan(30);
+  }, 60_000);
+
   test("a forgotten RenderState is freed while its terminal stays open", () => {
     const [, freed] = /^(\d+) freed, 2 rows in the one kept, 300 terminals still fine$/.exec(outcome("forgotten readers of open terminals").out) ?? [];
     expect(Number(freed)).toBeGreaterThan(290);
@@ -79,26 +102,76 @@ describe.each(["JIT", "AOT"] as const)("in its own process, %s", (mode) => {
       let at = -1, count = 0;
       while ((at = copy.indexOf(from, at + 1)) !== -1) count += copy.write(to, at) > 0 ? 1 : 0;
       if (count === 0) throw new Error(`${from} is not in the library`);
-      const path = join(work, `${mode}-${to.replace(/\W/g, "")}.so`);
+      const path = join(work, `${mode}-${to.replace(/\W/g, "")}${extname(library)}`);
       writeFileSync(path, copy);
+      // A Mac refuses a library whose signature does not match what is in it.
+      if (process.platform === "darwin") expect(run(["codesign", "--force", "--sign", "-", path]).code).toBe(0);
       return path;
     };
-    writeFileSync(join(work, "text.so"), "not a library");
-    for (const path of [join(work, "missing.so"), join(work, "text.so"), "/lib64/libm.so.6"]) {
+    const missing = join(work, `missing${extname(library)}`), text = join(work, `text${extname(library)}`);
+    writeFileSync(text, "not a library");
+    for (const path of [missing, text, helper]) {
       expect(outcome("double close", path).out).toContain("cannot load libghostty-vt");
     }
     expect(outcome("double close", patched("1.1.0", "2.1.0")).out).toContain("is libghostty-vt 2.1.0");
     expect(outcome("double close", patched("1.1.0", "1.0.2")).out).toContain("is libghostty-vt 1.0.2");
     expect(outcome("double close", patched("1.1.0", "1.2.0")).out).toBe("no error,no error,no error,no error");
+    for (const path of [missing, text, library]) {
+      expect(outcome("double close", library, path).out).toContain("cannot load the helper of these bindings");
+    }
     expect(outcome("double close", patched('"style_id"', '"style_xx"')).out).toContain("does not describe GhosttyCell style_id");
   });
 });
 
-test("a compiled program with the library inside it reads a screen", () => {
+describe("a program that only imports these bindings", () => {
   const source = join(import.meta.dir, "program.ts");
-  const screen = ["hello \u4f60\u597d", "from a program", '{"bells":1,"bold":true,"fg":2}'];
-  const compiled = run([compile(source, "program")]);
-  expect(compiled.out.split("\n")).toEqual([...screen, '{"aot":true,"embedded":true}']);
-  expect(compiled.code).toBe(0);
-  expect(run([process.execPath, source]).out.split("\n")).toEqual([...screen, '{"aot":false,"embedded":false}']);
-}, 60_000);
+  const screen = ["hello \u4f60\u597d", "from a program", '{"bells":1,"bold":true,"fg":2}', '{"answers":["[2;15R"],"title":"title","history":3,"top":"h","view":"hello"}'];
+  const bundle = (format: string): string[] => {
+    const folder = join(work, `bundle-${format}`);
+    const built = run([process.execPath, "build", "--target=bun", `--format=${format}`, `--outdir=${folder}`, source]);
+    if (built.code !== 0) throw new Error(built.out);
+    return [process.execPath, join(folder, "program.js")];
+  };
+  const check = (_: string, command: () => string[], last: object): void => {
+    const { code, out } = run(command());
+    expect(out.split("\n")).toEqual([...screen, JSON.stringify(last)]);
+    expect(code).toBe(0);
+  };
+
+  test.each([
+    ["as it is", () => [process.execPath, source], { aot: false, embedded: [false, false] }],
+    ["compiled ahead of time", () => [compile(source, "program-aot")], { aot: true, embedded: [true, true] }],
+  ])("%s", check, 60_000);
+
+  // These stop when a file that they could need is missing: on Linux the other C library's, and in a folder any platform's.
+  test.skipIf(!allBuilt).each([
+    ["compiled with the JIT inside", () => [compile(source, "program-jit", ["build", "--compile"])], { aot: false, embedded: [true, true] }],
+    ["bundled into a folder", () => bundle("esm"), { aot: false, embedded: [false, false] }],
+    ["bundled into a folder as CommonJS", () => bundle("cjs"), { aot: false, embedded: [false, false] }],
+  ])("%s", check, 60_000);
+
+  test("says so if it was compiled where the library was not built", () => {
+    const copy = join(work, "no-prebuilds");
+    cpSync(join(import.meta.dir, "..", "src"), join(copy, "src"), { recursive: true });
+    writeFileSync(join(copy, "main.ts"), 'import { Terminal } from "./src/index.ts";\nnew Terminal(20, 2);\n');
+    expect(run([compile(join(copy, "main.ts"), "no-library")]).out).toContain("does not have both native files");
+    expect(run([process.execPath, join(copy, "main.ts")]).out).toContain("does not have both native files");
+  }, 60_000);
+
+  test("a library of your own needs only the helper to be built", () => {
+    const copy = join(work, "only-helper"), folder = join(copy, "prebuilds", currentPlatform());
+    cpSync(join(import.meta.dir, "..", "src"), join(copy, "src"), { recursive: true });
+    cpSync(helper, join(folder, basename(helper)));
+    writeFileSync(join(copy, "main.ts"), `import { loadLibrary, Terminal } from "./src/index.ts";\nloadLibrary(${JSON.stringify(library)});\nconsole.log(new Terminal(20, 2).cols);\n`);
+    expect(run([process.execPath, join(copy, "main.ts")])).toEqual({ code: 0, signal: undefined, out: "20" });
+  });
+});
+
+test("every platform has a module that imports its files", () => {
+  const source = readFileSync(join(import.meta.dir, "..", "src", "platform.ts"), "utf8");
+  for (const [platform, files] of Object.entries(PLATFORMS)) {
+    expect(source).toContain(`require("./platforms/${platform}.ts")`);
+    const module = readFileSync(join(import.meta.dir, "..", "src", "platforms", `${platform}.ts`), "utf8");
+    for (const [name, file] of Object.entries(files)) expect(module).toContain(`import ${name} from "../../prebuilds/${platform}/${file}" with { type: "file" };`);
+  }
+});

@@ -2,26 +2,26 @@
 
 Counted from the libghostty-vt 1.1.0 headers: **216 functions, 87 enums, 63 structs, 31 callback types**. The Linux library exports 211 of the functions, exactly the header list without the 5 that exist only for WebAssembly.
 
-"First" is the first release. "Later" is bound when a use needs it. "Never" has a better way.
+"First" is the first release, "Second" the one after. "Later" is bound when a use needs it. "Never" has a better way. `scripts/generate.ts` reads these marks from the lists under "Every function", and stops if a function is missing from them.
 
-| Group | Functions | First | Later | Never | Why |
-|---|---:|---:|---:|---:|---|
-| Terminal: create, feed, resize, settings | 18 | 9 | 7 | 2 | First release needs 9. Resumable writes and background compression wait for a user. |
-| Screen and cells | 43 | 22 | 19 | 2 | The core of the package, with single-cell lookups. References that follow a cell, image drawing calls, split updates and `get_multi` wait. Style helpers are plain JavaScript. |
-| Text, VT and HTML export | 7 | 4 | 0 | 3 | The caller-buffer call covers everything. Output includes history unless a selection is set. The allocating and streaming forms are never needed. |
-| Selection | 19 | 0 | 19 | 0 | Needed only for a UI with a mouse. Second release. |
-| Search | 10 | 0 | 10 | 0 | Second release. |
-| Key, mouse, focus and paste input | 44 | 0 | 32 | 12 | Second release: driving a program needs it. The getters are never bound: they return what JavaScript just set. |
-| Replies: colour scheme, size, modes | 3 | 0 | 3 | 0 | Stand-alone encoders. A terminal writes these replies itself, but colour scheme and size only once their callbacks are set. Reading and setting modes is in the first release through `terminal_get` and `terminal_set`. |
-| OSC and SGR parsing | 17 | 0 | 15 | 2 | For programs with no terminal. Bind if someone asks. |
-| Snapshot | 12 | 0 | 9 | 3 | Later and marked experimental: the byte format may change in any release. |
-| Kitty graphics | 17 | 0 | 17 | 0 | Useless without a renderer. Bind if someone asks. |
-| Colour and Unicode helpers | 13 | 0 | 13 | 0 | Width lookup is handy. The rest is easy in JavaScript. |
-| System hooks | 2 | 0 | 2 | 0 | Log and PNG hooks. Process-wide settings, so they need care. |
-| Version and layout manifest | 4 | 3 | 0 | 1 | Load-time checks depend on these. |
-| Allocator | 2 | 0 | 0 | 2 | Never. A JavaScript allocator called from native code adds risk and gains nothing. The caller-buffer calls avoid `ghostty_free`. |
-| WebAssembly only | 5 | 0 | 0 | 5 | Never. Not in the native library. |
-| **Total** | **216** | **38** | **146** | **32** | |
+| Group | Functions | First | Second | Later | Never | Why |
+|---|---:|---:|---:|---:|---:|---|
+| Terminal: create, feed, resize, settings | 18 | 9 | 2 | 5 | 2 | First release needs 9. Resumable writes and background compression wait for a user. |
+| Screen and cells | 43 | 22 | 5 | 14 | 2 | The core of the package, with single-cell lookups. References that follow a cell come second. Image drawing calls, split updates and `get_multi` wait. Style helpers are plain JavaScript. |
+| Text, VT and HTML export | 7 | 4 | 0 | 0 | 3 | The caller-buffer call covers everything. Output includes history unless a selection is set. The allocating and streaming forms are never needed. |
+| Selection | 19 | 0 | 19 | 0 | 0 | Needed only for a UI with a mouse. |
+| Search | 10 | 0 | 10 | 0 | 0 | Finding text in history. |
+| Key, mouse, focus and paste input | 44 | 0 | 32 | 0 | 12 | Driving a program needs it. The getters are never bound: they return what JavaScript just set. |
+| Replies: colour scheme, size, modes | 3 | 0 | 0 | 3 | 0 | Stand-alone encoders. A terminal writes these replies itself, but colour scheme and size only once their callbacks are set. Reading and setting modes is in the first release through `terminal_get` and `terminal_set`. |
+| OSC and SGR parsing | 17 | 0 | 0 | 15 | 2 | For programs with no terminal. Bind if someone asks. |
+| Snapshot | 12 | 0 | 0 | 9 | 3 | Later and marked experimental: the byte format may change in any release. |
+| Kitty graphics | 17 | 0 | 0 | 17 | 0 | Useless without a renderer. Bind if someone asks. |
+| Colour and Unicode helpers | 13 | 0 | 0 | 13 | 0 | Width lookup is handy. The rest is easy in JavaScript. |
+| System hooks | 2 | 0 | 0 | 2 | 0 | Log and PNG hooks. Process-wide settings, so they need care. |
+| Version and layout manifest | 4 | 3 | 0 | 0 | 1 | Load-time checks depend on these. |
+| Allocator | 2 | 0 | 0 | 0 | 2 | Never. A JavaScript allocator called from native code adds risk and gains nothing. The caller-buffer calls avoid `ghostty_free`. |
+| WebAssembly only | 5 | 0 | 0 | 0 | 5 | Never. Not in the native library. |
+| **Total** | **216** | **38** | **68** | **78** | **32** | |
 
 ## Callbacks
 
@@ -30,8 +30,8 @@ Counted from the libghostty-vt 1.1.0 headers: **216 functions, 87 enums, 63 stru
 | First (4) | Reply to the program (`write_pty`), bell, title changed, size query |
 | Second (5) | Folder changed, colour scheme query, device attributes, render hold, reset |
 | When someone asks (8) | Clipboard read and write, notification, progress, program status, shell prompt marks, unknown sequence, window resize |
-| Needs the C helper (2) | Version query and enquiry. Their callbacks return a struct by value, which a Bun callback cannot do. Unset, the library reports "libghostty" for the first and sends nothing for the second |
-| Never (12) | 4 allocator, 3 reader and writer, 2 clipboard replies as bound types (the binding calls them), 3 process-wide hooks unless images are added |
+| Needs the C helper (3) | Version query and enquiry. Their callbacks return a struct by value, which a Bun callback cannot do. Unset, the library reports "libghostty" for the first and sends nothing for the second. The reader that `terminal_paste` takes its data from (second release) is handed a struct by value, which a Bun callback cannot take either |
+| Never (11) | 4 allocator, 2 reader and writer, 2 clipboard replies as bound types (the binding calls them), 3 process-wide hooks unless images are added |
 
 ## Names, next to the Rust bindings
 
@@ -55,6 +55,14 @@ The interface follows [libghostty-rs](https://github.com/uzaaft/libghostty-rs) 0
 | `snapshot`, `osc`, `sgr`, `kitty`, `unicode`, `color` | The same names | When someone asks |
 | `alloc`, `get_multi` | None | Never |
 
+**In the first release, but not used so far (step 3):** `cell_get`, because cells are decoded here from the bits they are packed in, `render_state_set`, which sets a dirty mark that `clean()` handles and rows to read beyond the screen, and `build_info`.
+
+**Values of a terminal that are not bound yet:** the ones that need keys, mouse, or selection wait for the second release: Kitty keyboard flags, mouse shape, selection, cursor style defaults. Kitty images, clipboard limits, memory use, and checksum reports wait for a user.
+
+**Left out of `snapshot.cursor`:** `passwordInput`. The library only repeats what the program around it has told it, and version 1.1.0 has no call to tell it, so it would always be false.
+
+**Names that differ from libghostty-rs:** `Mode` also has `WIN32_INPUT`. `Formatter` has no selection until selections are bound. `gridRef(point)` takes `{ space, x, y }` in one object. `scrollViewport` takes `"top"`, `"bottom"`, `{ delta }`, `{ row }`, or `{ deltaPrompt }`.
+
 Snapshots, rows and cells are copies that never change, so they are safe to keep. In Rust a row is valid until the next `update()`.
 
 ## Structs
@@ -65,18 +73,20 @@ Snapshots, rows and cells are copies that never change, so they are safe to keep
 
 ## Every function
 
-Names without the `ghostty_` prefix. **(H)** passes or returns a struct by value, so it needs the small C helper.
+Names without the `ghostty_` prefix. The low-level code is generated for the first two marks. **(H)** passes or returns a struct by value, so it needs the small C helper.
 
 **Terminal: create, feed, resize, settings**
 
 - First: `terminal_new`, `terminal_free`, `terminal_reset`, `terminal_resize`, `terminal_set`, `terminal_vt_write`, `terminal_scroll_viewport` (H), `terminal_get`, `terminal_grid_ref` (H)
-- Later: `terminal_vt_write_until`, `terminal_continuation_buf`, `terminal_compression_activity`, `terminal_compress`, `terminal_get_multi`, `terminal_grid_ref_track` (H), `terminal_point_from_grid_ref`
+- Second: `terminal_grid_ref_track` (H), `terminal_point_from_grid_ref`
+- Later: `terminal_vt_write_until`, `terminal_continuation_buf`, `terminal_compression_activity`, `terminal_compress`, `terminal_get_multi`
 - Never: `terminal_continuation_write` (H), `terminal_continuation_alloc`
 
 **Screen and cells**
 
 - First: `grid_ref_cell`, `grid_ref_row`, `grid_ref_graphemes`, `grid_ref_hyperlink_uri`, `grid_ref_style`, `render_state_new`, `render_state_free`, `render_state_update`, `render_state_clean`, `render_state_get`, `render_state_set`, `render_state_row_iterator_new`, `render_state_row_iterator_free`, `render_state_row_iterator_next`, `render_state_row_iterator_next_dirty`, `render_state_row_get`, `render_state_row_cells_new`, `render_state_row_cells_select`, `render_state_row_cells_get`, `render_state_row_cells_free`, `cell_get`, `row_get`
-- Later: `tracked_grid_ref_free`, `tracked_grid_ref_has_value`, `tracked_grid_ref_point`, `tracked_grid_ref_set` (H), `tracked_grid_ref_snapshot`, `render_state_begin_update`, `render_state_end_update`, `render_state_get_multi`, `render_state_row_get_multi`, `render_state_row_set`, `render_state_row_cells_next`, `render_state_row_cells_get_multi`, `render_state_image_iterator_new`, `render_state_image_iterator_free`, `render_state_image_iterator_next`, `render_state_image_get`, `render_state_image_get_multi`, `cell_get_multi`, `row_get_multi`
+- Second: `tracked_grid_ref_free`, `tracked_grid_ref_has_value`, `tracked_grid_ref_point`, `tracked_grid_ref_set` (H), `tracked_grid_ref_snapshot`
+- Later: `render_state_begin_update`, `render_state_end_update`, `render_state_get_multi`, `render_state_row_get_multi`, `render_state_row_set`, `render_state_row_cells_next`, `render_state_row_cells_get_multi`, `render_state_image_iterator_new`, `render_state_image_iterator_free`, `render_state_image_iterator_next`, `render_state_image_get`, `render_state_image_get_multi`, `cell_get_multi`, `row_get_multi`
 - Never: `style_default`, `style_is_default`
 
 **Text, VT and HTML export**
@@ -86,15 +96,15 @@ Names without the `ghostty_` prefix. **(H)** passes or returns a struct by value
 
 **Selection**
 
-- Later: `selection_gesture_event_new`, `selection_gesture_event_free`, `selection_gesture_event_set`, `selection_gesture_event`, `selection_gesture_new`, `selection_gesture_free`, `selection_gesture_reset`, `selection_gesture_get`, `selection_gesture_get_multi`, `terminal_select_word`, `terminal_select_word_between`, `terminal_select_line`, `terminal_select_all`, `terminal_select_output`, `terminal_selection_adjust`, `terminal_selection_order`, `terminal_selection_ordered`, `terminal_selection_contains` (H), `terminal_selection_equal`
+- Second: `selection_gesture_event_new`, `selection_gesture_event_free`, `selection_gesture_event_set`, `selection_gesture_event`, `selection_gesture_new`, `selection_gesture_free`, `selection_gesture_reset`, `selection_gesture_get`, `selection_gesture_get_multi`, `terminal_select_word`, `terminal_select_word_between`, `terminal_select_line`, `terminal_select_all`, `terminal_select_output`, `terminal_selection_adjust`, `terminal_selection_order`, `terminal_selection_ordered`, `terminal_selection_contains` (H), `terminal_selection_equal`
 
 **Search**
 
-- Later: `search_new`, `search_free`, `search_tick`, `search_feed`, `search_run`, `search_select_next`, `search_select_prev`, `search_set`, `search_get`, `search_get_multi`
+- Second: `search_new`, `search_free`, `search_tick`, `search_feed`, `search_run`, `search_select_next`, `search_select_prev`, `search_set`, `search_get`, `search_get_multi`
 
 **Key, mouse, focus and paste input**
 
-- Later: `focus_encode`, `key_encoder_new`, `key_encoder_free`, `key_encoder_set`, `key_encoder_set_from_terminal`, `key_encoder_encode`, `key_event_new`, `key_event_free`, `key_event_set_action`, `key_event_set_key`, `key_event_set_mods`, `key_event_set_consumed_mods`, `key_event_set_composing`, `key_event_set_utf8` (H), `key_event_set_unshifted_codepoint`, `key_event_set_win32` (H), `mouse_encoder_new`, `mouse_encoder_free`, `mouse_encoder_set`, `mouse_encoder_set_from_terminal`, `mouse_encoder_reset`, `mouse_encoder_encode`, `mouse_event_new`, `mouse_event_free`, `mouse_event_set_action`, `mouse_event_set_button`, `mouse_event_clear_button`, `mouse_event_set_mods`, `mouse_event_set_position` (H), `terminal_paste`, `paste_is_safe`, `paste_encode`
+- Second: `focus_encode`, `key_encoder_new`, `key_encoder_free`, `key_encoder_set`, `key_encoder_set_from_terminal`, `key_encoder_encode`, `key_event_new`, `key_event_free`, `key_event_set_action`, `key_event_set_key`, `key_event_set_mods`, `key_event_set_consumed_mods`, `key_event_set_composing`, `key_event_set_utf8` (H), `key_event_set_unshifted_codepoint`, `key_event_set_win32` (H), `mouse_encoder_new`, `mouse_encoder_free`, `mouse_encoder_set`, `mouse_encoder_set_from_terminal`, `mouse_encoder_reset`, `mouse_encoder_encode`, `mouse_event_new`, `mouse_event_free`, `mouse_event_set_action`, `mouse_event_set_button`, `mouse_event_clear_button`, `mouse_event_set_mods`, `mouse_event_set_position` (H), `terminal_paste`, `paste_is_safe`, `paste_encode`
 - Never: `key_event_get_action`, `key_event_get_key`, `key_event_get_mods`, `key_event_get_consumed_mods`, `key_event_get_composing`, `key_event_get_utf8` (H), `key_event_get_unshifted_codepoint`, `key_event_get_win32` (H), `mouse_event_get_action`, `mouse_event_get_button`, `mouse_event_get_mods`, `mouse_event_get_position` (H)
 
 **Replies: colour scheme, size, modes**

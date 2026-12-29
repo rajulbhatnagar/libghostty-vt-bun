@@ -20,6 +20,8 @@ function describeBits(styleLsb: number): string {
           },
           style_id: bit(styleLsb, 16),
           content_tag: bit(62, 2),
+          protected: bit(60, 1),
+          semantic_content: bit(58, 2),
         },
       },
       GhosttyStyleFlags: { bits: Object.fromEntries(flags.map((name, i) => [name, bit(i === 0 ? 0 : i + 2, i === 0 ? 3 : 1)])) },
