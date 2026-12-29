@@ -11,7 +11,10 @@
   "cpu": ["x64"],
   "scripts": {
     "build:library": "bun scripts/build-library.ts",
-    "check": "bun build --check --target=bun --outdir=node_modules/.check src/index.ts scripts/build-library.ts test/*.ts",
+    "generate": "bun scripts/generate.ts",
+    "check:generated": "bun scripts/generate.ts --check",
+    "compare": "bun scripts/compare.ts",
+    "check": "bun build --check --target=bun --outdir=node_modules/.check src/index.ts scripts/*.ts test/*.ts",
     "test": "bun test && bun test --aot"
   },
   "devDependencies": {

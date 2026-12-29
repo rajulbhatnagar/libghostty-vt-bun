@@ -43,10 +43,21 @@ bun install
 bun run build:library      # or: bun run build:library /path/to/zig
 bun run test               # every test, with the JIT and compiled ahead of time
 bun run check              # types only
+bun run check:generated    # src/generated.ts is what the library's source gives
 bun test/bench.ts          # speed
 ```
 
 `build:library` downloads the libghostty-vt 1.1.0 source, checks its signature, and builds `prebuilds/linux-x64/libghostty-vt.so` in about 3 minutes. That file is not in git.
+
+## A new version of the library
+
+`src/generated.ts` holds the library's functions, constants, and struct layouts. A script writes it from the library's own source, for the functions marked "First" or "Second" in [Surface](docs/SURFACE.md). Do not edit it by hand.
+
+```sh
+bun run compare 1.1.0 1.2.0   # what changed. Fails if anything was removed or changed
+```
+
+If only additions show, set `VERSION` in `scripts/source.ts`, mark any new functions in `docs/SURFACE.md`, and run `bun run generate`. These commands download the source, check its signature, and need no Zig.
 
 ## In a compiled program
 

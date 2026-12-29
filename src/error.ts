@@ -1,3 +1,5 @@
+import { Result } from "./generated.ts";
+
 /** What went wrong. The first seven are the library's own errors, the last three belong to these bindings. */
 export type ErrorCode =
   | "OutOfMemory"
@@ -24,23 +26,20 @@ export class GhosttyError extends Error {
   }
 }
 
-export const SUCCESS = 0;
-export const OUT_OF_SPACE = -3;
-
 /** Throws unless a GhosttyResult is success. */
 export function check(result: number, what: string): void {
-  if (result !== SUCCESS) throw failure(result, what);
+  if (result !== Result.SUCCESS) throw failure(result, what);
 }
 
 function failure(result: number, what: string): GhosttyError {
   switch (result) {
-    case -1: return new GhosttyError("OutOfMemory", `${what}: out of memory`);
-    case -2:
-    case -4: return new GhosttyError("InvalidValue", `${what}: invalid value`);
-    case OUT_OF_SPACE: return new GhosttyError("OutOfSpace", `${what}: out of space`);
-    case -5: return new GhosttyError("IoError", `${what}: input or output failed`);
-    case -6: return new GhosttyError("LimitExceeded", `${what}: limit exceeded`);
-    case -7: return new GhosttyError("Rejected", `${what}: rejected`);
+    case Result.OUT_OF_MEMORY: return new GhosttyError("OutOfMemory", `${what}: out of memory`);
+    case Result.INVALID_VALUE:
+    case Result.NO_VALUE: return new GhosttyError("InvalidValue", `${what}: invalid value`);
+    case Result.OUT_OF_SPACE: return new GhosttyError("OutOfSpace", `${what}: out of space`);
+    case Result.IO_ERROR: return new GhosttyError("IoError", `${what}: input or output failed`);
+    case Result.LIMIT_EXCEEDED: return new GhosttyError("LimitExceeded", `${what}: limit exceeded`);
+    case Result.REJECTED: return new GhosttyError("Rejected", `${what}: rejected`);
     default: return new GhosttyError("Unsupported", `${what}: not supported by this library (${result})`);
   }
 }

@@ -27,7 +27,7 @@ It does not change the public interface, but it settles it: nothing that reads a
 
 **Before publishing:** ask about the name (section 10). The licence is settled: MIT.
 
-**Done so far:** step 1, on Linux x64. What building it changed in this plan is marked "step 1" below.
+**Done so far:** steps 1 and 2, on Linux x64. What building them changed in this plan is marked "step 1" or "step 2" below.
 
 ## Choices for the owner
 
@@ -66,7 +66,7 @@ None makes this unnecessary. For text only, and if an old version is fine, `libg
 
 ## 3. What to bind
 
-216 functions, 87 enums, 63 structs, 31 callback types. **First 38, later 146, never 32.** [SURFACE.md](SURFACE.md) lists every one with the reason.
+216 functions, 87 enums, 63 structs, 31 callback types. **First 38, second 68, when someone asks 78, never 32.** [SURFACE.md](SURFACE.md) lists every one with the reason.
 
 - **First:** terminal, screen and cells, single cells anywhere in history, scrolling, export, modes, and four callbacks (replies, bell, title, size).
 - **Second:** keys, mouse, paste, selection, search.
@@ -75,13 +75,14 @@ None makes this unnecessary. For text only, and if an old version is fine, `libg
 
 ## 4. How the code is made
 
-A script reads the C headers for functions, and the library's JSON description for structs, enums and keys. Its output is committed, so changes show in review.
+A script, `scripts/generate.ts`, reads the C headers for functions, and the library's JSON description for structs, enums and keys. Its output, `src/generated.ts`, is committed, so changes show in review. It covers every function marked "First" or "Second" in [SURFACE.md](SURFACE.md) (step 2).
 
-- **Structs and enums:** taken from the description, which is identical on Linux x64 and Mac arm64.
+- **Structs and enums:** taken from the description, which is identical on Linux x64 and Mac arm64. The source carries it as a file, so neither the generator nor the comparison needs a build (step 2). A test compares the committed numbers with what the loaded library reports.
+- **Modes and flags:** the description does not have the terminal modes, or flags such as the key modifiers. They are `#define`s, and come from the headers (step 2).
 - **Cell bits:** read when the library loads, because the library does not promise they stay put.
 - **64-bit numbers and strings:** sizes become ordinary numbers after a range check, opaque ids stay `BigInt`, strings are copied at once.
 - **Structs passed by value:** Bun cannot do this. A 6 KB C helper does, for 2 functions at first and 8 in all.
-- **New library version:** regenerate and read the difference. Additions pass, anything removed or changed fails. 1.0.2 to 1.1.0 adds 2 functions, 1 struct and 3 keys.
+- **New library version:** `bun run compare 1.0.2 1.1.0` reads the difference. Additions pass, anything removed or changed fails. That one adds 2 functions, 1 struct, 3 keys and 1 mode. Two things are not failures (step 2): cell bits that move, because they are read at load, and a struct that starts with its own size and grows, because the library writes no more than the size it is given.
 - **At load:** refuse another major version or an older minor one.
 
 ## 5. The TypeScript interface
@@ -204,7 +205,7 @@ Sizes are rough lines with tests, not counting generated code.
 | # | Step | Proof it is done | Size |
 |---|---|---|---:|
 | 1 | **Done.** Linux x64, by hand: `Terminal` and `RenderState`: create, write, read cells, bell, free | Passes with the JIT and AOT. Misuse throws. 5,000 cycles do not grow memory | 600 planned, 1,600 as built |
-| 2 | Generator replaces the hand-written tables | Step 1 still passes. 1.0.2 to 1.1.0 shows only additions | 500 |
+| 2 | **Done.** Generator replaces the hand-written tables | Step 1 still passes. 1.0.2 to 1.1.0 shows only additions | 500 planned, 800 as built |
 | 3 | Rest of the first release, with the helper | Every cell matches WebAssembly on recorded programs, and the round trip passes. Stale references throw | 1,000 |
 | 4 | Other platforms, Mac arm64 first | Same tests on all eight, and a compiled program runs on each | 700 |
 | 5 | Automation and packaging, nothing published | The package installs and works on a clean machine | 300 |
