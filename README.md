@@ -11,6 +11,7 @@ Unofficial [Bun](https://bun.com) bindings for [libghostty-vt](https://lib.ghost
 - `key`, `mouse`, `focus`, and `paste`: turn what a person does into the bytes a program expects
 - `Selection`, `SelectionGesture`, and `Search`: select, copy, and find text, history included
 - `encodeSnapshot()` and `snapshot`: save a whole terminal as bytes, and load it again. **Experimental**
+- `color`, `unicode`, `sgr`, `osc`, and `buildInfo`: colours, text widths, and single escape sequences, without a terminal
 
 **Platforms:** Mac, Linux with glibc or musl, and Windows, each on x64 and arm64. A platform counts as supported once every test passes on it, and [the latest runs](https://github.com/rajulbhatnagar/libghostty-vt-bun/actions/workflows/test.yml) show that for each.
 
@@ -175,6 +176,33 @@ search.selectNext();       // goes to the newest match and scrolls to it. Again 
 ```
 
 `SelectionGesture` turns presses, drags, and double clicks into selections. A `Selection` is for use at once, like a `GridRef`. To keep a place, use `terminal.trackGridRef()`, which follows its cell when the terminal scrolls or changes size.
+
+### Without a terminal
+
+```ts
+import { buildInfo, color, osc, sgr, unicode } from "libghostty-vt-bun";
+
+// 256 colours that go with a theme
+const background = color.parse("#1d1f21"), foreground = color.parse("rgb:c5/c8/c6");
+terminal.defaultColorPalette = color.generatePalette(background, foreground, { base: themeColors }); // its 16
+color.contrast(foreground, background); // 9.8. Quick enough for every cell of every frame
+
+// How many cells text takes, before it is in a terminal
+for (const { text, width } of unicode.graphemes("e\u0301\u4f60")) console.log(text, width); // 1, then 2
+
+// What is in ESC[1;4:3m
+for (const attribute of new sgr.Parser().setParams("1;4:3")) console.log(attribute); // bold, then a curly underline
+
+// What is between ESC] and its end
+using parser = new osc.Parser();
+parser.nextBytes("2;hello");
+parser.end(0x07); // { kind: "changeWindowTitle", title: "hello" }
+
+buildInfo.versionString(); // "1.1.0", of the library
+```
+
+- **`unicode.graphemes` measures as a terminal does with `Mode.GRAPHEME_CLUSTER` on.** With it off, add up `unicode.codepointWidth` of each code point.
+- For most OSC sequences the library tells only the `kind`. To read others yourself, set `unknownMaxBytes`: a sequence that the library does not know then comes with its `content`.
 
 The names follow the Rust bindings, [libghostty-rs](https://github.com/uzaaft/libghostty-rs), in camelCase.
 

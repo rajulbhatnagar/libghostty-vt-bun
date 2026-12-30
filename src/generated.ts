@@ -113,6 +113,18 @@ export const SECOND = {
   ghostty_terminal_paste: { args: ["ptr", "ptr", "ptr"], returns: "i32" }, // GhosttyResult (GhosttyTerminal terminal, const GhosttyPaste* paste, bool* out_pasted)
   ghostty_paste_is_safe: { args: ["ptr", "usize"], returns: "bool" }, // bool (const char* data, size_t len)
   ghostty_paste_encode: { args: ["ptr", "usize", "bool", "ptr", "usize", "ptr"], returns: "i32" }, // GhosttyResult (char* data, size_t data_len, bool bracketed, uint8_t* buf, size_t buf_len, size_t* out_written)
+  ghostty_osc_new: { args: ["ptr", "ptr"], returns: "i32" }, // GhosttyResult (const GhosttyAllocator* allocator, GhosttyOscParser* parser)
+  ghostty_osc_free: { args: ["ptr"], returns: "void" }, // void (GhosttyOscParser parser)
+  ghostty_osc_reset: { args: ["ptr"], returns: "void" }, // void (GhosttyOscParser parser)
+  ghostty_osc_set: { args: ["ptr", "i32", "ptr"], returns: "i32" }, // GhosttyResult (GhosttyOscParser parser, GhosttyOscOption option, const void* value)
+  ghostty_osc_next: { args: ["ptr", "u8"], returns: "void" }, // void (GhosttyOscParser parser, uint8_t byte)
+  ghostty_osc_end: { args: ["ptr", "u8"], returns: "ptr" }, // GhosttyOscCommand (GhosttyOscParser parser, uint8_t terminator)
+  ghostty_osc_command_type: { args: ["ptr"], returns: "i32" }, // GhosttyOscCommandType (GhosttyOscCommand command)
+  ghostty_osc_command_data: { args: ["ptr", "i32", "ptr"], returns: "i32" }, // GhosttyResult (GhosttyOscCommand command, GhosttyOscCommandData data, void* out)
+  ghostty_sgr_new: { args: ["ptr", "ptr"], returns: "i32" }, // GhosttyResult (const GhosttyAllocator* allocator, GhosttySgrParser* parser)
+  ghostty_sgr_free: { args: ["ptr"], returns: "void" }, // void (GhosttySgrParser parser)
+  ghostty_sgr_set_params: { args: ["ptr", "ptr", "ptr", "usize"], returns: "i32" }, // GhosttyResult (GhosttySgrParser parser, const uint16_t* params, const char* separators, size_t len)
+  ghostty_sgr_next: { args: ["ptr", "ptr"], returns: "bool" }, // bool (GhosttySgrParser parser, GhosttySgrAttribute* attr)
   ghostty_snapshot_encode_buf: { args: ["ptr", "ptr", "usize", "ptr"], returns: "i32" }, // GhosttyResult (GhosttyTerminal terminal, uint8_t* buf, size_t buf_len, size_t* out_written)
   ghostty_snapshot_decoder_new_buf: { args: ["ptr", "ptr", "ptr", "usize"], returns: "i32" }, // GhosttyResult (const GhosttyAllocator* allocator, GhosttySnapshotDecoder* decoder, const uint8_t* ptr, size_t len)
   ghostty_snapshot_decoder_free: { args: ["ptr"], returns: "void" }, // void (GhosttySnapshotDecoder decoder)
@@ -121,6 +133,16 @@ export const SECOND = {
   ghostty_snapshot_decoder_next: { args: ["ptr"], returns: "i32" }, // GhosttyResult (GhosttySnapshotDecoder decoder)
   ghostty_snapshot_decoder_decode: { args: ["ptr", "ptr"], returns: "i32" }, // GhosttyResult (GhosttySnapshotDecoder decoder, GhosttyTerminal* terminal)
   ghostty_snapshot_decoder_get: { args: ["ptr", "i32", "ptr"], returns: "i32" }, // GhosttyResult (GhosttySnapshotDecoder decoder, GhosttySnapshotDecoderData data, void* out)
+  ghostty_color_parse_x11: { args: ["ptr", "usize", "ptr"], returns: "i32" }, // GhosttyResult (const char* name, size_t len, GhosttyColorRgb* out)
+  ghostty_color_parse: { args: ["ptr", "usize", "ptr"], returns: "i32" }, // GhosttyResult (const char* value, size_t len, GhosttyColorRgb* out)
+  ghostty_color_parse_palette_entry: { args: ["ptr", "usize", "ptr", "ptr"], returns: "i32" }, // GhosttyResult (const char* value, size_t len, uint8_t* out_index, GhosttyColorRgb* out_rgb)
+  ghostty_color_palette_default: { args: ["ptr"], returns: "void" }, // void (GhosttyColorRgb* out)
+  ghostty_color_palette_generate: { args: ["ptr", "ptr", "ptr", "ptr", "bool", "ptr"], returns: "void" }, // void (const GhosttyColorRgb* base, const GhosttyColorPaletteMask* skip, const GhosttyColorRgb* bg, const GhosttyColorRgb* fg, bool harmonious, GhosttyColorRgb* out)
+  ghostty_color_luminance: { args: ["ptr"], returns: "f64" }, // double (const GhosttyColorRgb* color)
+  ghostty_color_x11_names: { args: [], returns: "ptr" }, // const GhosttyColorX11Entry* ()
+  ghostty_color_x11_name_count: { args: [], returns: "usize" }, // size_t ()
+  ghostty_unicode_codepoint_width: { args: ["u32"], returns: "u8" }, // uint8_t (uint32_t cp)
+  ghostty_unicode_grapheme_width: { args: ["ptr", "usize", "ptr"], returns: "usize" }, // size_t (const uint32_t* cps, size_t len, uint8_t* width)
 } as const;
 
 /** The rest of them. Each takes a struct by value, which Bun cannot pass, so here that struct is a pointer, for a C helper to follow. */
@@ -330,6 +352,12 @@ export const Codepoints = {
   len: 8, // u64
 } as const;
 
+/** GhosttyColorPaletteMask, a struct: its size, then where each field starts, in bytes. */
+export const ColorPaletteMask = {
+  SIZE: 32,
+  bits: 0, // u64[4]
+} as const;
+
 /** GhosttyColorRgb, a struct: its size, then where each field starts, in bytes. */
 export const ColorRgb = {
   SIZE: 3,
@@ -342,6 +370,13 @@ export const ColorRgb = {
 export const ColorScheme = {
   LIGHT: 0,
   DARK: 1,
+} as const;
+
+/** GhosttyColorX11Entry, a struct: its size, then where each field starts, in bytes. */
+export const ColorX11Entry = {
+  SIZE: 16,
+  name: 0, // const u8*
+  color: 8, // GhosttyColorRgb
 } as const;
 
 /** GhosttyCursorStyle */
@@ -757,6 +792,54 @@ export const OptionAsAlt = {
   RIGHT: 3,
 } as const;
 
+/** GhosttyOscCommandData */
+export const OscCommandData = {
+  INVALID: 0,
+  CHANGE_WINDOW_TITLE_STR: 1, // out: GhosttyString
+  UNKNOWN_CONTENT: 2, // out: GhosttyString
+  UNKNOWN_TRUNCATED: 3, // out: bool
+  UNKNOWN_TERMINATOR: 4, // out: GhosttyOscTerminator
+} as const;
+
+/** GhosttyOscCommandType */
+export const OscCommandType = {
+  INVALID: 0,
+  CHANGE_WINDOW_TITLE: 1,
+  CHANGE_WINDOW_ICON: 2,
+  SEMANTIC_PROMPT: 3,
+  CLIPBOARD_CONTENTS: 4,
+  REPORT_PWD: 5,
+  MOUSE_SHAPE: 6,
+  COLOR_OPERATION: 7,
+  KITTY_COLOR_PROTOCOL: 8,
+  SHOW_DESKTOP_NOTIFICATION: 9,
+  HYPERLINK_START: 10,
+  HYPERLINK_END: 11,
+  CONEMU_SLEEP: 12,
+  CONEMU_SHOW_MESSAGE_BOX: 13,
+  CONEMU_CHANGE_TAB_TITLE: 14,
+  CONEMU_PROGRESS_REPORT: 15,
+  CONEMU_WAIT_INPUT: 16,
+  CONEMU_GUIMACRO: 17,
+  CONEMU_RUN_PROCESS: 18,
+  CONEMU_OUTPUT_ENVIRONMENT_VARIABLE: 19,
+  CONEMU_XTERM_EMULATION: 20,
+  CONEMU_COMMENT: 21,
+  KITTY_TEXT_SIZING: 22,
+  KITTY_CLIPBOARD_PROTOCOL: 23,
+  KITTY_DND_PROTOCOL: 24,
+  HIERARCHICAL_CONTEXT: 25,
+  KITTY_DESKTOP_NOTIFICATION: 26,
+  UNKNOWN: 27,
+  PROGRAM_STATUS: 28,
+} as const;
+
+/** GhosttyOscOption */
+export const OscOption = {
+  INVALID: 0,
+  UNKNOWN_MAX_BYTES: 1, // in: u64
+} as const;
+
 /** GhosttyOscTerminator */
 export const OscTerminator = {
   ST: 0,
@@ -1129,6 +1212,66 @@ export const SemanticPromptPromptKind = {
   SECONDARY: 3,
 } as const;
 
+/** GhosttySgrAttribute, a struct: its size, then where each field starts, in bytes. */
+export const SgrAttribute = {
+  SIZE: 72,
+  tag: 0, // GhosttySgrAttributeTag
+  value: 8, // GhosttySgrAttributeValue
+} as const;
+
+/** GhosttySgrAttributeTag */
+export const SgrAttributeTag = {
+  UNSET: 0,
+  UNKNOWN: 1,
+  BOLD: 2,
+  RESET_BOLD: 3,
+  ITALIC: 4,
+  RESET_ITALIC: 5,
+  FAINT: 6,
+  UNDERLINE: 7,
+  UNDERLINE_COLOR: 8,
+  UNDERLINE_COLOR_256: 9,
+  RESET_UNDERLINE_COLOR: 10,
+  OVERLINE: 11,
+  RESET_OVERLINE: 12,
+  BLINK: 13,
+  RESET_BLINK: 14,
+  INVERSE: 15,
+  RESET_INVERSE: 16,
+  INVISIBLE: 17,
+  RESET_INVISIBLE: 18,
+  STRIKETHROUGH: 19,
+  RESET_STRIKETHROUGH: 20,
+  DIRECT_COLOR_FG: 21,
+  DIRECT_COLOR_BG: 22,
+  BG_8: 23,
+  FG_8: 24,
+  RESET_FG: 25,
+  RESET_BG: 26,
+  BRIGHT_BG_8: 27,
+  BRIGHT_FG_8: 28,
+  BG_256: 29,
+  FG_256: 30,
+} as const;
+
+/** GhosttySgrAttributeValue, a union: its size, then where each field starts, in bytes. */
+export const SgrAttributeValue = {
+  SIZE: 64,
+  unknown: 0, // GhosttySgrUnknown
+  underline: 0, // GhosttySgrUnderline
+  underline_color: 0, // GhosttyColorRgb
+  underline_color_256: 0, // GhosttyColorPaletteIndex
+  direct_color_fg: 0, // GhosttyColorRgb
+  direct_color_bg: 0, // GhosttyColorRgb
+  bg_8: 0, // GhosttyColorPaletteIndex
+  fg_8: 0, // GhosttyColorPaletteIndex
+  bright_bg_8: 0, // GhosttyColorPaletteIndex
+  bright_fg_8: 0, // GhosttyColorPaletteIndex
+  bg_256: 0, // GhosttyColorPaletteIndex
+  fg_256: 0, // GhosttyColorPaletteIndex
+  _padding: 0, // u64[8]
+} as const;
+
 /** GhosttySgrUnderline */
 export const SgrUnderline = {
   NONE: 0,
@@ -1137,6 +1280,15 @@ export const SgrUnderline = {
   CURLY: 3,
   DOTTED: 4,
   DASHED: 5,
+} as const;
+
+/** GhosttySgrUnknown, a struct: its size, then where each field starts, in bytes. */
+export const SgrUnknown = {
+  SIZE: 32,
+  full_ptr: 0, // const u16*
+  full_len: 8, // u64
+  partial_ptr: 16, // const u16*
+  partial_len: 24, // u64
 } as const;
 
 /** GhosttySizeReportSize, a struct: its size, then where each field starts, in bytes. */
@@ -1651,6 +1803,26 @@ export const MODS = {
   CTRL_SIDE: 128,
   ALT_SIDE: 256,
   SUPER_SIDE: 512,
+} as const;
+
+/** The named colors of a palette. */
+export const COLOR_NAMED = {
+  BLACK: 0,
+  RED: 1,
+  GREEN: 2,
+  YELLOW: 3,
+  BLUE: 4,
+  MAGENTA: 5,
+  CYAN: 6,
+  WHITE: 7,
+  BRIGHT_BLACK: 8,
+  BRIGHT_RED: 9,
+  BRIGHT_GREEN: 10,
+  BRIGHT_YELLOW: 11,
+  BRIGHT_BLUE: 12,
+  BRIGHT_MAGENTA: 13,
+  BRIGHT_CYAN: 14,
+  BRIGHT_WHITE: 15,
 } as const;
 
 /** Bits of GhosttyKittyKeyFlags. */

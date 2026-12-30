@@ -12,8 +12,13 @@ export type { Selection, SelectionAdjustment, SelectionOrder, SelectLineOptions,
 export { SelectionGesture, type Autoscroll, type DragOptions, type GestureBehavior, type GestureGeometry, type PressOptions, type SurfacePosition } from "./gesture.ts";
 export { Search, type Match, type SearchScroll, type SearchStatus } from "./search.ts";
 export { ConformanceLevel, DeviceAttributeFeature, DeviceType, type DeviceAttributes } from "./device.ts";
+export * as buildInfo from "./build-info.ts";
+export * as color from "./color.ts";
 export * as focus from "./focus.ts";
 export * as key from "./key.ts";
 export * as mouse from "./mouse.ts";
+export * as osc from "./osc.ts";
 export * as paste from "./paste.ts";
+export * as sgr from "./sgr.ts";
 export * as snapshot from "./snapshot.ts";
+export * as unicode from "./unicode.ts";

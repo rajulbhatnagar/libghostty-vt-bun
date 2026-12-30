@@ -169,6 +169,7 @@ describe("the generator", () => {
       Result: { SUCCESS: 0 },
       ThingOption: { BELL: 1, COLOR: 2, REQUEST: 3 },
       MODE: { INSERT: 0x8004, ORIGIN: 6 },
+      COLOR_NAMED: {},
       DA: {},
       MODS: { SHIFT: 1, CTRL: 2, BOTH: 3 },
       KITTY_KEY: {},

@@ -1,7 +1,7 @@
 // A whole program, to run as it is, bundled, or compiled, from here or with the package. Prints what is in program.txt, then
 // whether it was compiled ahead of time.
 import { drainMicrotasks } from "bun:jsc";
-import { Formatter, key, mouse, RenderState, Search, snapshot, Terminal } from "../src/index.ts";
+import { buildInfo, color, Formatter, key, mouse, osc, RenderState, Search, sgr, snapshot, Terminal, unicode } from "../src/index.ts";
 
 using terminal = new Terminal(20, 2);
 using state = new RenderState();
@@ -44,6 +44,12 @@ terminal.onClipboardRead((_, { location }) => (location === "standard" ? { conte
 terminal.vtWrite(`\x1b]52;c;?\x07\x1b]52;p;?\x07\x1b]52;c;${Buffer.from("written").toString("base64")}\x07`);
 drainMicrotasks(); // The answer from the promise. An `await` here could not be bundled as CommonJS.
 console.log(JSON.stringify({ copied, clipboard: answers }));
+using parser = new osc.Parser();
+parser.nextBytes("2;parsed");
+console.log(JSON.stringify({
+  osc: parser.end(0x07), sgr: [...new sgr.Parser().setParams("1;4:3")].map(({ kind }) => kind), widths: [...unicode.graphemes("a\u4f60")].map(({ width }) => width),
+  parsed: color.parse("rgb:ff/80/00"), contrast: color.contrast(color.parse("black"), color.parse("white")), made: color.generatePalette(color.parse("white"), color.parse("black")).length, library: buildInfo.versionString(),
+}));
 // Built-in objects are read-only only in a program compiled ahead of time.
 let aot = false;
 try {

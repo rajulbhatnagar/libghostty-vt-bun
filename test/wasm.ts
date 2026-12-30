@@ -580,3 +580,6 @@ export class WasmSelecting {
     return found;
   }
 }
+
+/** For wasm-helpers.ts. */
+export { bytes, fn, offset, scratch, view };

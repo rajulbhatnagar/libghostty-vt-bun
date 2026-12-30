@@ -1,7 +1,7 @@
 // Times reading and exporting a full 120x40 screen. Run it both ways:
 //   bun test/bench.ts
 //   bun compile --outfile=build/bench test/bench.ts && build/bench
-import { Formatter, key, mouse, RenderState, Search, Terminal, type Snapshot } from "../src/index.ts";
+import { color, Formatter, key, mouse, osc, RenderState, Search, sgr, Terminal, unicode, type Snapshot } from "../src/index.ts";
 
 const COLS = 120, ROWS = 40;
 let sink = 0;
@@ -64,6 +64,22 @@ results["update(), nothing changed"] = median(() => { sink += state.update(termi
   pointer.setSize({ screenWidth: COLS * 8, screenHeight: ROWS * 16, cellWidth: 8, cellHeight: 16 }).setTrackingMode("any").setFormat("sgr");
   results["a key, with the terminal's modes"] = each(200, () => { sink += keys.setOptionsFromTerminal(terminal).encode({ key: "KeyC", utf8: "c", mods: key.Mods.CTRL, unshiftedCodepoint: 99 }).length; });
   results["a mouse move"] = each(200, (n) => { sink += pointer.encode({ action: "motion", position: { x: n, y: n } }).length; });
+}
+{
+  using parser = new osc.Parser();
+  const sequence = new sgr.Parser(), title = new TextEncoder().encode("2;a title of 25 characters");
+  const ideographs = "\u4f60\u597d".repeat(60), family = "\u{1F468}\u200D\u{1F469}\u200D\u{1F467}".repeat(60), ascii = "some words, ".repeat(10);
+  const dark = { r: 30, g: 30, b: 30 }, light = { r: 200, g: 210, b: 220 };
+  results["osc.Parser, a title"] = each(200, () => { parser.nextBytes(title); sink += parser.end(7).kind.length; });
+  results["sgr.Parser, 1;4:3;38;2;255;128;0"] = each(200, () => { for (const { kind } of sequence.setParams("1;4:3;38;2;255;128;0")) sink += kind.length; });
+  results["the same with numbers, 1;31"] = each(200, () => { for (const { kind } of sequence.setParams([1, 31])) sink += kind.length; });
+  results["codepointWidth(), not ASCII"] = each(1000, (n) => { sink += unicode.codepointWidth(0x4e00 + n); });
+  results["graphemes(), 120 of ASCII"] = each(20, () => { for (const { width } of unicode.graphemes(ascii)) sink += width; });
+  results["graphemes(), 120 ideographs"] = each(20, () => { for (const { width } of unicode.graphemes(ideographs)) sink += width; });
+  results["graphemes(), 60 family emoji"] = each(20, () => { for (const { width } of unicode.graphemes(family)) sink += width; });
+  results["contrast()"] = each(1000, (n) => { sink += color.contrast({ r: n & 255, g: 30, b: 30 }, light); });
+  results["color.parse()"] = each(200, () => { sink += color.parse("#81a2be").r; });
+  results["generatePalette()"] = each(20, () => { sink += color.generatePalette(dark, light).length; });
 }
 const word = () => terminal.selectWord(terminal.gridRef({ space: "active", x: 30, y: 5 }))!;
 results["selectWord()"] = each(200, () => { sink += word().order().length; });

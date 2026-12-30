@@ -127,7 +127,7 @@ export function generate(surface: Surface, marks: ReadonlyMap<string, Mark>): st
     }
   }
   for (const [name, about] of [["MODE", "Terminal modes, packed as the library takes them."], ["DA", "Numbers for the reply to a device attributes query."],
-    ["MODS", "Bits of GhosttyMods."], ["KITTY_KEY", "Bits of GhosttyKittyKeyFlags."], ["FORMATTER", "Bits of GhosttyFormatterExtras, and sets of them."]] as const) {
+    ["MODS", "Bits of GhosttyMods."], ["COLOR_NAMED", "The named colors of a palette."], ["KITTY_KEY", "Bits of GhosttyKittyKeyFlags."], ["FORMATTER", "Bits of GhosttyFormatterExtras, and sets of them."]] as const) {
     const prefix = `GHOSTTY_${name}_`;
     table(name, about, [...surface.constants].filter(([constant]) => constant.startsWith(prefix)).map(([constant, value]) => {
       const short = constant.slice(prefix.length);
