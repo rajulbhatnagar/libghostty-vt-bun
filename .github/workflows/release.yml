@@ -1,0 +1,94 @@
+# Started by a version tag. Runs every test, then uploads the tested packages to npm as staged releases. Nobody can install
+# those until the owner approves them on npm: nothing here can do that. How to release is in docs/RELEASING.md.
+# There is no npm token. npm trusts this file, in this repository, in the environment "npm": renaming any of them breaks that.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  # This Node brings the npm below, so nothing has to be installed.
+  NODE_VERSION: 24.24.0
+  NPM_VERSION: 11.21.3
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    name: The tag can be released
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # With the history of main, to see whether the commit is on it.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - run: node scripts/release.ts check
+
+  test:
+    needs: check
+    name: Tests
+    uses: ./.github/workflows/test.yml
+    permissions:
+      contents: read
+
+  # Only if every job above has passed. After a cancelled or failed one, "Re-run failed jobs" runs that one again and then this.
+  upload:
+    needs: [check, test]
+    name: Upload to npm, for approval there
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: npm
+    # Never two at once, and never stopped halfway by another.
+    concurrency:
+      group: npm
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write # Proves to npm that this is the workflow it trusts. No other job has it.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - name: npm is the pinned one
+        run: |
+          npm --version
+          [ "$(npm --version)" = "$NPM_VERSION" ]
+      # The files that were tested. Nothing is built here.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package
+          path: package
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: tested-*
+          path: tested
+          merge-multiple: true
+      # What earlier attempts have uploaded. None at first, which is fine.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: uploaded-*
+          path: uploaded
+          merge-multiple: true
+      - run: node scripts/release.ts upload package tested uploaded
+      # Also when the upload stopped halfway, so that the next attempt knows what is done.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() }}
+        with:
+          name: uploaded-${{ github.run_attempt }}
+          path: uploaded/attempt-${{ github.run_attempt }}.txt
+          if-no-files-found: ignore
+          retention-days: 30
