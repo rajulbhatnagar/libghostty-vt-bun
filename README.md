@@ -108,7 +108,7 @@ while (loading.next() !== null);           // or one call at a time, from a time
 - **To send the screen before the rest,** `snapshot.readyLength(bytes)` says how many bytes `ready()` needs. That is 70 KB of 15 MB for a terminal with 64,000 rows.
 - **`encodeSnapshot()` throws a `GhosttyError` with the code `"MidSequence"` when it is not possible right now,** because the output so far ends in the middle of an escape sequence. Try again once `isVtGround` is true. With `continuationMaxBytes` set, the unfinished part is kept and saved too, so this happens only for longer ones.
 - **Damaged, cut off, or foreign bytes throw** `"InvalidValue"`. What `next()` loaded before that stays good. The checksums find accidents, not forgeries, so load only what comes from a program you trust.
-- **Not saved:** callbacks, how far it is scrolled, the selection, `continuationMaxBytes`, and `resizePullScrollback`. Set them again.
+- **Not saved:** callbacks, how far it is scrolled, the selection, `continuationMaxBytes`, `clipboardWriteMaxBytes`, and `resizePullScrollback`. Set them again.
 - The official WebAssembly file of the same version loads these snapshots, and the other way round. **One gap in the library: a snapshot made by WebAssembly loses its links here** where only one or two are close together. The text stays. Snapshots made here keep theirs everywhere.
 - A snapshot holds everything that was printed, passwords included.
 
@@ -132,6 +132,34 @@ terminal.paste(text); // goes out through onPtyWrite
 - Keys have the names of `KeyboardEvent.code` in a browser. A key that types something also needs that as `utf8`.
 - **On a Mac, Option with a letter sends the character it types,** not Alt and the letter, unless you call `setMacosOptionAsAlt(true)`. Command with a letter sends nothing. A program that asked for more detailed keys, as with the Kitty keyboard protocol, does get Command, and Option too unless it is in `consumedMods`. So keep your own shortcuts from the encoder.
 - **`paste` throws a `GhosttyError` with the code `"Rejected"` for text that could run a command**, and sends nothing. That is a line end, unless the program can tell a paste from typing. Ask the person, then use `{ allowUnsafe: true }`.
+
+### The clipboard
+
+A program can write to the clipboard and ask to read it. **Any program can, also one on another computer, so ask the person before you let it read.** Without these callbacks the answer is no.
+
+```ts
+terminal.onClipboardRead(async (_, { location, mimes, name }) => {
+  if (location !== "standard" || !mimes.includes("text/plain")) return null; // no
+  const allowed = await Promise.race([
+    askPerson(`${name.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, "") || "A program"} wants to read your clipboard. Allow it?`), // true or false, from a window of yours
+    Bun.sleep(30_000), // nobody answered: that is a no
+  ]);
+  return allowed === true ? { contents: [{ mime: "text/plain", data: await readClipboard() }] } : null;
+});
+terminal.onClipboardWrite(async (_, { contents }) => {
+  const text = contents.find(({ mime }) => mime === "text/plain"); // the same content can come in several forms, or none to clear it
+  if (text === undefined) return false;
+  await writeClipboard(new TextDecoder().decode(text.data));
+  return true; // it is there
+});
+```
+
+- **Return the answer, or a promise for it.** The terminal goes on while you decide, and the answer goes out through `onPtyWrite`, in the form the program asked in. What the program asks in the meantime is answered first.
+- **`null`, `false`, an error, and a rejected promise all mean no.** `vtWrite` throws the error of a callback, but nobody hears of a rejected promise, so catch what you want to know.
+- **Set a time limit,** as above. A program can give up or end before you answer, and the answer is then typed into whatever runs next. Nothing is sent after `close()` or `reset()`.
+- **`name` is whatever the program says.** It can have line ends and escape sequences in it, so take those out before you show it, as above.
+- `clipboardWriteMaxBytes` limits what a program may write with the Kitty protocol (OSC 5522). It starts at 64 MiB. With OSC 52 the most is 6 MB, and the library has no setting for that.
+- To tell programs that there is a clipboard, return `DeviceAttributeFeature.CLIPBOARD` among the features in `onDeviceAttributes`.
 
 ### Select and search
 

@@ -1,5 +1,6 @@
 // A whole program, to run as it is, bundled, or compiled, from here or with the package. Prints what is in program.txt, then
 // whether it was compiled ahead of time.
+import { drainMicrotasks } from "bun:jsc";
 import { Formatter, key, mouse, RenderState, Search, snapshot, Terminal } from "../src/index.ts";
 
 using terminal = new Terminal(20, 2);
@@ -35,6 +36,14 @@ using copy = loading.terminal;
 while (loading.next() !== null);
 copy.scrollViewport("top"); // Where it was scrolled to is not in a snapshot.
 console.log(JSON.stringify({ loaded: copy.title, same: copy.text() === terminal.text(), usable: snapshot.readyLength(saved) < saved.length, end: loading.sourceOffset === saved.length }));
+const text = [{ mime: "text/plain", data: "copied" }];
+let copied = "";
+answers.length = 0;
+terminal.onClipboardWrite(async (_, { contents }) => { copied += show(contents[0]!.data); return true; });
+terminal.onClipboardRead((_, { location }) => (location === "standard" ? { contents: text } : Promise.resolve({ contents: text })));
+terminal.vtWrite(`\x1b]52;c;?\x07\x1b]52;p;?\x07\x1b]52;c;${Buffer.from("written").toString("base64")}\x07`);
+drainMicrotasks(); // The answer from the promise. An `await` here could not be bundled as CommonJS.
+console.log(JSON.stringify({ copied, clipboard: answers }));
 // Built-in objects are read-only only in a program compiled ahead of time.
 let aot = false;
 try {

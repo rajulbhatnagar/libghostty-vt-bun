@@ -47,14 +47,14 @@ describe.each(["JIT", "AOT"] as const)("in its own process, %s", (mode) => {
     ["small array shrunk in bell", "0 left, screen abtail"],
     ["large array shrunk in bell", "0 left, screen abtail"],
     ["large array given away in bell", "0 left, screen abtail"],
-    ["everything after close", `${Array(31 + 30 + 7).fill("Closed").join()}`],
-    ["changes in every callback", `${31 * 10} and ${31}: InCallback`],
+    ["everything after close", `${Array(34 + 31 + 7).fill("Closed").join()}`],
+    ["changes in every callback", `${34 * 13} and ${34}: InCallback`],
     ["stale references", "Stale,Stale,Stale,Stale,Stale,Closed"],
     ["reference to freed history", "Stale, after the library freed its memory"],
     ["reference kept from one callback to the next", "l,Stale,Stale,no error"],
     ["bad points", Array(12).fill("InvalidValue").join()],
     ["bad scrolling", Array(9).fill("InvalidValue").join()],
-    ["bad values", Array(28).fill("InvalidValue").join()],
+    ["bad values", Array(32).fill("InvalidValue").join()],
     ["bad answers to a size query", "InvalidValue,InvalidValue,InvalidValue,no error"],
     ["values that close the terminal while they are read", "Closed,Closed,Closed,Closed"],
     ["formatter misuse", "Closed,Closed,Closed,no error,Closed,InvalidValue,InvalidValue,InvalidValue,InvalidValue,InvalidValue"],
@@ -75,6 +75,7 @@ describe.each(["JIT", "AOT"] as const)("in its own process, %s", (mode) => {
     ["damaged, cut off, and foreign snapshots", "true, all InvalidValue"],
     ["a snapshot changed while it is loaded", "fine"],
     ["a terminal changed in every way while it loads", "true"],
+    ["answers that come too late", "400: 2: true,3: true"],
     ["a second library or helper", "Library,Library,no error"],
   ])("%s", (name, expected) => {
     expect(outcome(name)).toEqual({ code: 0, signal: undefined, out: expected });
@@ -97,6 +98,19 @@ describe.each(["JIT", "AOT"] as const)("in its own process, %s", (mode) => {
     const { before, after } = JSON.parse(outcome("5000 snapshots").out);
     console.log(`${mode}: ${before} MB before 5,000 snapshots, ${after} MB after`);
     expect(after - before).toBeLessThan(15);
+  }, 60_000);
+
+  test("5,000 terminals with clipboard questions, answered at once, later, and too late, do not grow memory", () => {
+    const { before, after } = JSON.parse(outcome("5000 clipboard questions").out);
+    console.log(`${mode}: ${before} MB before 5,000 terminals with clipboard questions, ${after} MB after`);
+    expect(after - before).toBeLessThan(15);
+  }, 60_000);
+
+  test("terminals forgotten with a clipboard question open are freed", () => {
+    const { before, after, freed } = JSON.parse(outcome("forgotten with a question open").out);
+    console.log(`${mode}: ${freed} of 3,500 terminals forgotten with a question open freed, ${before} MB before, ${after} MB after`);
+    expect(freed).toBeGreaterThan(3400);
+    expect(after - before).toBeLessThan(30);
   }, 60_000);
 
   test("terminals forgotten with a callback set are freed", () => {

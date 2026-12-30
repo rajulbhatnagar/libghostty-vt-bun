@@ -28,8 +28,8 @@ Counted from the libghostty-vt 1.1.0 headers: **216 functions, 87 enums, 63 stru
 | When | Which |
 |---|---|
 | First (4) | Reply to the program (`write_pty`), bell, title changed, size query |
-| Second (6) | Folder changed, colour scheme query, device attributes, render hold, reset, notification |
-| When someone asks (7) | Clipboard read and write, progress, program status, shell prompt marks, unknown sequence, window resize |
+| Second (8) | Folder changed, colour scheme query, device attributes, render hold, reset, notification, clipboard read and write |
+| When someone asks (5) | Progress, program status, shell prompt marks, unknown sequence, window resize |
 | Needs the C helper (3) | Version query and enquiry. Their callbacks return a struct by value, which a Bun callback cannot do. Unset, the library reports "libghostty" for the first and sends nothing for the second. The reader that `terminal_paste` takes its data from is handed a struct by value, which a Bun callback cannot take either, so that one is in the helper (step 7) |
 | Never (11) | 4 allocator, 2 reader and writer, 2 clipboard replies as bound types (the binding calls them), 3 process-wide hooks unless images are added |
 
@@ -61,6 +61,7 @@ The interface follows [libghostty-rs](https://github.com/uzaaft/libghostty-rs) 0
 | `focus::Event::encode`, `paste::is_safe`, `paste::encode` | `focus.encode`, `paste.isSafe`, `paste.encode` | Second |
 | `on_pwd_changed`, `on_color_scheme`, `on_device_attributes`, `on_render_hold`, `on_reset` | `onPwdChanged`, `onColorScheme`, `onDeviceAttributes`, `onRenderHold`, `onReset` | Second |
 | `on_desktop_notification`, `continuation_max_bytes`, `enable_resize_pull_scrollback` | `onDesktopNotification`, `continuationMaxBytes`, `resizePullScrollback` | Second |
+| `on_clipboard_write`, `on_clipboard_read`, `clipboard_write_max_bytes`. `ClipboardWrite`, `ClipboardRead`, `ClipboardContent`, `ClipboardReplyContent`, `ClipboardReadReply`, `ClipboardLocation` | `onClipboardWrite`, `onClipboardRead`, `clipboardWriteMaxBytes`, and the same names. The callback returns its answer, or a promise for one, where Rust calls `reply` | Second |
 | `encode_snapshot`. `snapshot::Decoder`: `decode`, `ready`, `set_max_continuation_bytes`, `set_retain_continuation`, `set_compress_history_enabled` | `encodeSnapshot`. `snapshot.Decoder`: `decode`, `ready`, and the properties `maxContinuationBytes`, `retainContinuation`, `compressHistory` | Second, experimental |
 | `snapshot::IncrementalDecoder`: `terminal`, `next`, `source_offset`, `history_rows_primary`, `history_rows_alternate`. `Progress` | The same names. What `next` returns is a plain object, with `kind` `"page"` or `"image"` | Second, experimental |
 | `osc`, `sgr`, `kitty`, `unicode`, `color` | The same names | When someone asks |
@@ -72,7 +73,9 @@ The interface follows [libghostty-rs](https://github.com/uzaaft/libghostty-rs) 0
 
 **Snapshots (step 8):** `snapshot_decoder_get_multi` would save nothing here. `snapshot_decoder_new` reads from a callback, and would let the history load while its bytes are still arriving. It has to answer at once, so it would block until they do. Here `ready()` needs only the first part, and `next()` all of it.
 
-**Values of a terminal that are not bound yet:** Kitty images, clipboard limits, and checksum reports wait for a user. Memory use is read inside `encodeSnapshot()`, and has no property.
+**Values of a terminal that are not bound yet:** Kitty images and checksum reports wait for a user. Memory use is read inside `encodeSnapshot()`, and has no property.
+
+**Left out of the clipboard requests:** `granted`, `can_remember`, and `remember`, with which a program can be allowed for good. The library takes that only while the callback runs, before a person can have answered. Nothing else here would set `granted`, so it would always be false. Also left out are the reasons for a no, `ClipboardReadError` and `ClipboardWriteError`: a no is `EPERM`.
 
 **Left out of `snapshot.cursor`:** `passwordInput`. The library only repeats what the program around it has told it, and version 1.1.0 has no call to tell it, so it would always be false.
 

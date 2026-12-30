@@ -1,6 +1,7 @@
 // Text in and out of the library, as UTF-8.
 import { ptr, toArrayBuffer, type Pointer } from "bun:ffi";
 import { GhosttyError } from "./error.ts";
+import { String as NativeString } from "./generated.ts";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { ignoreBOM: true }); // Which keeps a byte order mark, as any other character.
@@ -32,6 +33,11 @@ export function copyBytes(address: Pointer, length: number): Uint8Array<ArrayBuf
 
 export const decode = (bytes: Uint8Array): string => String(decoder.decode(bytes));
 export const encode = (text: string): Uint8Array => encoder.encode(text);
+
+/** A copy of what a GhosttyString in a struct refers to. */
+export const readBytesAt = (view: DataView, at: number): Uint8Array<ArrayBuffer> =>
+  copyBytes(Number(view.getBigUint64(at + NativeString.ptr, true)) as Pointer, Number(view.getBigUint64(at + NativeString.len, true)));
+export const readStringAt = (view: DataView, at: number): string => decode(readBytesAt(view, at));
 
 const string = new BigUint64Array(new ArrayBuffer(16));
 let held: Uint8Array; // Kept here so that it cannot be collected while only its address is in use.
