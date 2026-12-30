@@ -2,7 +2,7 @@
 
 Unofficial [Bun](https://bun.com) bindings for [libghostty-vt](https://lib.ghostty.org/vt/), the terminal library from the [Ghostty](https://ghostty.org) project. Not affiliated with or endorsed by Ghostty.
 
-**Early work, not published.** For now you [build the packages yourself](#the-packages). What works:
+**Early work.** Until 1.0, a new version may change the interface. What works:
 
 - `Terminal`: feed it a program's output, answer the program, scroll through the history, and read its title, cursor, modes, and colours
 - `RenderState`: read the screen as rows and cells, with text, colours, and styles, and see which rows changed
@@ -11,21 +11,17 @@ Unofficial [Bun](https://bun.com) bindings for [libghostty-vt](https://lib.ghost
 - `key`, `mouse`, `focus`, and `paste`: turn what a person does into the bytes a program expects
 - `Selection`, `SelectionGesture`, and `Search`: select, copy, and find text, history included
 
-Next comes publishing. [The plan](docs/PLAN.md) has the order.
-
 **Platforms:** Mac, Linux with glibc or musl, and Windows, each on x64 and arm64. A platform counts as supported once every test passes on it, and [the latest runs](https://github.com/rajulbhatnagar/libghostty-vt-bun/actions/workflows/test.yml) show that for each.
 
 ## Install
 
-You need [Bun](https://bun.com) 1.5. Nothing is on npm yet, so install the two package files that you [built](#the-packages), the main one and the one for your platform:
+You need [Bun](https://bun.com) 1.5.
 
 ```sh
-bun add ./libghostty-vt-bun-0.0.0.tgz ./libghostty-vt-bun-linux-x64-0.0.0.tgz
+bun add libghostty-vt-bun
 ```
 
-Until they are published, Bun warns that it cannot find the platform packages on npm. That is harmless.
-
-Once they are, `bun add libghostty-vt-bun` will be enough. The native files are in a package of their own for each platform, and Bun installs only the one that fits, about 1 MB to download. There are no other dependencies, and no script runs when you install it. TypeScript also needs `@types/bun`, as in every Bun project.
+The native files are in a package of their own for each platform, and Bun installs only the one that fits, about 1 MB to download. There are no other dependencies, and no script runs when you install it. TypeScript also needs `@types/bun`, as in every Bun project.
 
 ## Use
 
@@ -195,8 +191,6 @@ bun build --compile --target=bun-linux-x64-musl app.ts
 ```
 
 This adds it next to your own platform's. When a Linux program is compiled with both the glibc and the musl package installed, it holds the files of both, about 2.5 MB more, and uses the right ones.
-
-Until the packages are published, add the package file instead: `bun add --os=linux --cpu=x64 --libc=musl ./libghostty-vt-bun-linux-x64-musl-0.0.0.tgz`.
 
 **On Linux, `bun compile` and `bun --aot` warn that they could not resolve a package,** the one for the other C library, musl or glibc. That is harmless: a program needs only its own. A finished program does not print it.
 
