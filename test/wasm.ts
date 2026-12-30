@@ -2,7 +2,7 @@
 // every cell, at the offsets it reports for itself. None of the package's decoding is used, so a mistake there shows.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Cell, Colors, Cursor, GridRef, Rgb, StyleColor } from "../src/index.ts";
+import type { Cell, ClipboardReadReply, Colors, Cursor, GridRef, Rgb, StyleColor } from "../src/index.ts";
 import * as c from "../src/generated.ts";
 
 const file = join(import.meta.dir, "..", "build", "ghostty-vt.wasm");
@@ -38,7 +38,7 @@ type Fn = (...args: (number | bigint)[]) => number;
 
 const { instance } = await WebAssembly.instantiate(readFileSync(file), { env: { log() {} } });
 const exports = instance.exports as unknown as Record<string, Fn>;
-const { memory } = instance.exports as unknown as { memory: WebAssembly.Memory };
+const { memory, __indirect_function_table: table } = instance.exports as unknown as { memory: WebAssembly.Memory; __indirect_function_table: WebAssembly.Table };
 const view = (): DataView => new DataView(memory.buffer); // Made again each time, because the memory moves when it grows.
 const bytes = (at: number, length: number): Uint8Array => new Uint8Array(memory.buffer, at, length);
 const decode = (at: number, length: number): string => new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes(at, length).slice());
@@ -108,6 +108,21 @@ function styleOf(cell: bigint): PlainCell["style"] {
   return { ...style, bg: isRgb ? rgb(scratch) : view().getUint8(scratch) };
 }
 
+/**
+ * Puts a function where the library can call it, and returns its address. WebAssembly only takes functions of its own kind,
+ * so it goes through a module that does nothing but import one and export it.
+ */
+function callback(count: 3 | 4, run: (...args: number[]) => void): number {
+  const module = new WebAssembly.Module(new Uint8Array([
+    0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, //
+    1, 4 + count, 1, 0x60, count, ...Array<number>(count).fill(0x7f), 0, // One type: this many 32-bit numbers, and no result.
+    2, 7, 1, 1, 0x65, 1, 0x66, 0, 0, // Import e.f.
+    7, 5, 1, 1, 0x66, 0, 0, // Export f.
+  ]));
+  const { f } = new WebAssembly.Instance(module, { e: { f: run } }).exports;
+  return table.grow(1, f);
+}
+
 export class WasmTerminal {
   readonly #terminal: number;
   readonly #state: number;
@@ -166,6 +181,61 @@ export class WasmTerminal {
   scrollTop(): void {
     bytes(scratch, 24).fill(0);
     ok(fn("terminal_scroll_viewport")(this.#terminal, scratch)); // WebAssembly passes a struct by its address. TOP is 0.
+  }
+
+  /** Sets both clipboard callbacks, to allow everything or, with `null`, to refuse it. Returns what they get, and what the terminal answers. */
+  withClipboard(reply: ClipboardReadReply | null): { requests: unknown[]; answers: string[] } {
+    const requests: unknown[] = [], answers: string[] = [], LOCATIONS = ["standard", "selection", "primary"];
+    const pointer = (at: number): number => view().getUint32(at, true), flag = (at: number): boolean => view().getUint8(at) !== 0;
+    const copy = (at: number): Uint8Array => bytes(pointer(at + offset("String", "ptr")), pointer(at + offset("String", "len"))).slice();
+    const string = (at: number): string => new TextDecoder().decode(copy(at));
+    const list = <T>(type: string, kind: string, at: number, name: string, read: (at: number) => T): T[] =>
+      Array.from({ length: pointer(at + offset(kind, `${name}_len`)) }, (_, i) => read(pointer(at + offset(kind, name)) + i * types[`Ghostty${type}`]!.size));
+    const allocate = (size: number): number => {
+      const at = fn("wasm_alloc")(size);
+      bytes(at, size).fill(0);
+      return at;
+    };
+    const put = (at: number, value: string | Uint8Array): void => { // Never freed, as nothing here is.
+      const data = typeof value === "string" ? new TextEncoder().encode(value) : value, text = allocate(data.length + 1);
+      bytes(text, data.length).set(data);
+      view().setUint32(at + offset("String", "ptr"), text, true);
+      view().setUint32(at + offset("String", "len"), data.length, true);
+    };
+    const answer = (kind: "ClipboardRead" | "ClipboardWrite", request: number, fill: (at: number) => void): void => {
+      const { size } = types[`Ghostty${kind}Reply`]!, at = allocate(size);
+      view().setUint32(at + offset(`${kind}Reply`, "size"), size, true);
+      view().setUint32(at + offset(`${kind}Reply`, "result"), reply === null ? 1 : 0, true);
+      if (reply !== null) fill(at);
+      (table.get(pointer(request + offset(kind, "reply"))) as Fn)(request, at);
+    };
+    const about = (kind: "ClipboardRead" | "ClipboardWrite", at: number) => ({
+      location: LOCATIONS[pointer(at + offset(kind, "location"))], name: string(at + offset(kind, "name")),
+    });
+    const set = (option: "WRITE_PTY" | "CLIPBOARD_READ" | "CLIPBOARD_WRITE", count: 3 | 4, run: (...args: number[]) => void): void =>
+      ok(fn("terminal_set")(this.#terminal, c.TerminalOption[option], callback(count, run)));
+    set("WRITE_PTY", 4, (_terminal, _userdata, at, length) => { answers.push(decode(at!, length!)); });
+    set("CLIPBOARD_READ", 3, (_terminal, _userdata, at) => {
+      requests.push({ ...about("ClipboardRead", at!), mimes: list("String", "ClipboardRead", at!, "mimes", string), list: flag(at! + offset("ClipboardRead", "list")) });
+      answer("ClipboardRead", at!, (to) => {
+        const { contents, available = [] } = reply!, content = types["GhosttyClipboardContent"]!.size, string = types["GhosttyString"]!.size;
+        const first = allocate(contents.length * content + 1), names = allocate(available.length * string + 1);
+        contents.forEach(({ mime, data }, i) => {
+          put(first + i * content + offset("ClipboardContent", "mime"), mime);
+          put(first + i * content + offset("ClipboardContent", "data"), data);
+        });
+        available.forEach((mime, i) => put(names + i * string, mime));
+        for (const [field, value] of [["contents", first], ["contents_len", contents.length], ["available", names], ["available_len", available.length]] as const) {
+          view().setUint32(to + offset("ClipboardReadReply", field), value, true);
+        }
+      });
+    });
+    set("CLIPBOARD_WRITE", 3, (_terminal, _userdata, at) => {
+      const contents = list("ClipboardContent", "ClipboardWrite", at!, "contents", (from) => ({ mime: string(from + offset("ClipboardContent", "mime")), data: copy(from + offset("ClipboardContent", "data")) }));
+      requests.push({ ...about("ClipboardWrite", at!), contents });
+      answer("ClipboardWrite", at!, () => {});
+    });
+    return { requests, answers };
   }
 
   /** Every cell on screen, row by row. */

@@ -27,7 +27,7 @@ It does not change the public interface, but it settles it: nothing that reads a
 
 **Settled before publishing:** the name (section 10), and the licence: MIT.
 
-**Done so far:** steps 1 to 8. What building them changed in this plan is marked with the step, such as "step 1", below.
+**Done so far:** steps 1 to 9. What building them changed in this plan is marked with the step, such as "step 1", below.
 
 ## Choices for the owner
 
@@ -126,9 +126,10 @@ formatter.format();
 | A panic in a callback ends the process | The error is thrown again when the outer call returns | Bun allows it |
 | Key and mouse events are objects to create and reuse | Plain objects. One native event of each kind is filled in for every use (step 7) | Nothing to close, and the event cannot point to text that is gone |
 | A search takes the terminal in every call | It is bound to one terminal, and throws when that changed since the last `feed()` or `run()`. `selectNext()` reads it again by itself (step 7) | Matches are stale references too |
-| `Terminal::paste` takes several kinds of data, a source, and a place | Text only (step 7) | A program can ask for the other kinds only through the clipboard callbacks, which are not bound |
+| `Terminal::paste` takes several kinds of data, a source, and a place | Text only (step 7) | A program that wants a paste as an event, and then asks for the kind it likes, gets the text typed all the same. Nobody has asked for more |
 | A decoder reads the caller's bytes, and lends out its terminal | It copies the bytes, and the terminal belongs to the caller from the start (step 8) | The library reads both until the last piece is loaded, and cannot tell whether they are still there |
 | Saving in the middle of an escape sequence is an invalid value | An error of its own, `"MidSequence"` (step 8) | It is the one failure that passes by itself, so a caller has to be able to tell |
+| A clipboard request is answered by calling `reply`, before the callback returns | The callback returns the answer, or a promise for it (step 9) | A person needs seconds to say yes, and a terminal server cannot stop for that |
 | Custom allocators | Left out | Risk without gain |
 
 **Added:** `terminal.text()` for the visible screen and `terminal.vt()` for the one the program draws on, because a formatter includes all history by default. `row.data` gives the raw numbers for fast drawing.
@@ -147,6 +148,18 @@ formatter.format();
 - Built for a Mac, the library sends what Option and a letter type, not Alt and the letter, unless told to. It sends nothing for Command with a letter. Programs that use the Kitty keyboard protocol get both keys all the same. The bindings leave that as it is, and the README says so.
 - Control characters in a key's text throw. The library wants the key and its modifiers instead, and would send wrong bytes.
 - Mouse positions and sizes over 32,767 pixels throw. The library turns them into 16-bit cell numbers without a check.
+
+**The clipboard (step 9).** Can an answer come after the callback has returned? In the library, no:
+- The request and its `reply` function are on the stack of the call. A late `reply` crashed the process in a trial, with the JIT and AOT. A second one in time is ignored.
+- A callback that returns without a reply has refused. The library then writes the refusal at once: an empty clipboard for OSC 52, `EPERM` for the Kitty protocol (OSC 5522). A write with OSC 52 or OSC 1337 has no answer at all.
+- So a callback cannot just decline and answer later. The program would get two answers, and take the first. The request also leaves out what an answer must repeat: how the sequence ended, and the program's own number for it.
+
+**So a promise means "later", and these bindings hold back the refusal.** It is the next thing the library writes after the callback, and is checked to be one. It shows the end and the number that the answer needs. A no sends it as it is. A yes has the library itself write the answer, from a terminal made for this one question, so nothing here knows how clipboard contents are encoded. For a write, `EPERM` becomes `DONE`.
+- This is the smallest interface that lets a person be asked: one callback each, with no reply objects, no request numbers, and no state to clean up. Other callbacks here return their answers too.
+- The library's own answer, one given at once, and one given later are the same bytes in 180 requests, and so are those of the WebAssembly file.
+- Whatever is not a clear yes is a no: nothing returned, an error, a rejected promise, a wrong value. The error for a wrong value never says what the value was.
+- `reset()` and `close()` drop what is open. Otherwise the next program in that terminal could get what the person allowed the last one.
+- An error from `onPtyWrite` is dropped when the answer came late. No call is there to throw it, and it would end the process.
 
 **Kept, with a trap:** history has a line limit and a byte limit, and the smaller one wins. Raise both. The byte limit starts at 10,000, a few hundred rows. The line limit is rough: the library drops whole blocks, so a limit of 100 kept anywhere from 1 to 573 rows (step 3).
 
@@ -184,6 +197,7 @@ formatter.format();
 | Selections, matches, and the selection of a `Formatter` after a change | They count changes as references do, and throw (step 7) |
 | A search, gesture, or tracked reference used in the terminal's own callback, closed after its terminal, or forgotten | The same guard throws. Each can be closed or collected before or after the terminal (step 7) |
 | Loading into a terminal that was closed, or from its own callback | `next()` checks both and throws. A decoder can be closed or collected before or after its terminal (step 8) |
+| An answer about the clipboard after the callback, after `close()` or `reset()`, or for the second time | The library's `reply` is only called inside its callback. Later answers go around it, and are dropped if the terminal is closed or was reset (step 9) |
 | Forgotten terminal with callbacks | One native callback serves every terminal, and finds the right one from the call in progress. So nothing holds a terminal, not even weakly (step 1). Written the obvious way, 0 of 300 were freed, against 300 of 300 |
 
 **Cannot be made safe:** a bug in the bindings or the library, or a wrong file loaded by hand. Bun also calls its FFI experimental.
@@ -248,6 +262,15 @@ formatter.format();
 
 The library itself saves in 20 ms. The rest is making the array, and copying the result into one of the right length. The memory with `compressHistory` is what the process grew by, and it reused some that was free.
 
+**What step 9 added:** one answer to a program that reads the clipboard.
+
+| | JIT | AOT |
+|---|---:|---:|
+| 30 bytes, at once | 2.7 us | 2.6 us |
+| 30 bytes, from a promise | 61 us | 61 us |
+| 1 MB, at once | 2.8 ms | 3.0 ms |
+| 1 MB, from a promise | 2.8 ms | 3.1 ms |
+
 Loading the library takes 2.9 ms where it took 2.6 ms, because it now looks up more functions.
 
 Step 1 is slower than the throwaway version because it does more: each row gets its own memory so that it never changes, bit positions come from the library, and coloured blanks and underline colours are read too. With those taken out, it was as fast.
@@ -276,6 +299,7 @@ A frame at 60 Hz is 16,700 us. The slowest case found was a screen full of famil
 - **Same engine, other route:** the same bytes through the official WebAssembly file, for recordings of a shell, `less`, `vim`, and `tmux`, and for made-up output. A different cell is a bindings bug (step 3). Keys, mouse, paste, selections, and matches are compared in the same way (step 7). On a Mac the keys with Option or Command are left out, because the library itself differs there.
 - **A real program:** one test drives `vim` through a terminal process with nothing but this package, and checks the screen after each step (step 7). Not on Windows, whose console draws the screen again in its own way.
 - **Snapshots:** made by each library and loaded by the other, after every step of the recordings, with a long history, and cut off at any byte of made-up output (step 8).
+- **The clipboard:** every request, allowed and refused, at once and later, against the WebAssembly file, and each kind of sequence cut in two at every byte (step 9).
 - **Round trip:** replay `vt()` into a second terminal and compare.
 - **Dropped: xterm.js (step 3).** It is another engine, so a difference would say something about Ghostty's engine, not about these bindings. The WebAssembly file finds every bindings bug it could.
 - **Memory and misuse:** thousands of terminals with callbacks, closed and forgotten. Each mistake in section 5 runs in its own process and must throw, not crash.
@@ -325,5 +349,6 @@ Sizes are rough lines with tests, not counting generated code.
 | 6 | **Done** once 0.1.0 is approved on npm: the release workflow, and section 10 settled | Every refusal is a test. The library's notices ship with its files, the name is settled, and the owner approves on npm | 550 as built |
 | 7 | **Done, before 5 and 6.** Keys, mouse, paste, selection, search | A test drives `vim` using only this package. Every encoder matches WebAssembly. Stale selections throw | 900 planned, 3,000 as built |
 | 8 | **Done.** Snapshots, notifications, and two settings: `continuationMaxBytes`, `resizePullScrollback` | Snapshots load in WebAssembly and back, with every cell the same but for the links named in section 5. Damaged ones throw | 1,100 as built |
+| 9 | **Done.** The clipboard: `onClipboardWrite`, `onClipboardRead`, `clipboardWriteMaxBytes` | A person can be asked first. The answers are the same bytes as WebAssembly's. Late, second, and wrong answers do no harm | 850 as built |
 
 Stop after step 1 if the interface feels wrong.

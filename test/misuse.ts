@@ -1,7 +1,7 @@
 // Every mistake runs in a process of its own, because the failure to look for is the process ending.
 // Usage: misuse.ts <library> <helper> <case>. Prints what the case came to.
 import { dlopen, ptr, type Pointer } from "bun:ffi";
-import { focus, Formatter, GhosttyError, key, loadLibrary, Mode, mouse, paste, RenderState, Search, SelectionGesture, snapshot, Terminal, type GridRef, type Point, type Rgb, type ScrollViewport, type Selection } from "../src/index.ts";
+import { focus, Formatter, GhosttyError, key, loadLibrary, Mode, mouse, paste, RenderState, Search, SelectionGesture, snapshot, Terminal, type GridRef, type Point, type Rgb, type ScrollViewport, type Selection, type ClipboardReadReply } from "../src/index.ts";
 import { native, type Library } from "../src/library.ts";
 
 const [library, helper, name] = process.argv.slice(-3) as [string, string, string];
@@ -113,6 +113,7 @@ const changes = (terminal: Terminal): (() => unknown)[] => [
   () => terminal.onPwdChanged(null), () => terminal.onColorScheme(null), () => terminal.onDeviceAttributes(null), () => terminal.onRenderHold(null), () => terminal.onReset(null),
   () => terminal.paste("x"), () => { terminal.selection = null; }, () => { terminal.defaultCursorStyle = "bar"; }, () => { terminal.defaultCursorBlink = true; },
   () => { terminal.continuationMaxBytes = 1; }, () => { terminal.resizePullScrollback = false; }, () => terminal.onDesktopNotification(null),
+  () => terminal.onClipboardWrite(null), () => terminal.onClipboardRead(null), () => { terminal.clipboardWriteMaxBytes = 1; },
   // These do not change it, but they work on its insides.
   () => terminal.encodeSnapshot(),
   () => terminal.trackGridRef(ACTIVE), () => new Search(terminal), () => new SelectionGesture(terminal),
@@ -122,7 +123,7 @@ const PROPERTIES = [
   "cols", "rows", "widthPx", "heightPx", "cursorX", "cursorY", "isCursorVisible", "isCursorPendingWrap", "isCursorAtPrompt", "activeScreen",
   "isMouseTracking", "title", "pwd", "totalRows", "scrollbackRows", "scrollbackMaxBytes", "scrollbackMaxLines", "scrollbar", "viewportActive",
   "isVtGround", "didVtProcessingError", "fgColor", "colorPalette", "selection", "mouseShape", "kittyKeyboardFlags", "defaultCursorStyle", "defaultCursorBlink",
-  "continuationMaxBytes", "resizePullScrollback",
+  "continuationMaxBytes", "resizePullScrollback", "clipboardWriteMaxBytes",
 ] as const satisfies readonly (keyof Terminal)[];
 
 const parts = (ref: GridRef): (() => unknown)[] => [() => ref.cell, () => ref.row, () => ref.style, () => ref.text, () => ref.hyperlinkUri];
@@ -155,7 +156,9 @@ const cases: Record<string, () => string> = {
     terminal.onRenderHold(tryAll);
     terminal.onReset(tryAll);
     terminal.onDesktopNotification(tryAll);
-    terminal.vtWrite("\x1b]9;note\x07\x07\x1b]2;x\x07\x1b[6n\x1b[18t\x1b]7;x\x07\x1b[?996n\x1b[?2026h\x1bc"); // The reset ends the hold that began just before.
+    terminal.onClipboardWrite((from) => { tryAll(from); return true; });
+    terminal.onClipboardRead((from) => { tryAll(from); return null; });
+    terminal.vtWrite("\x1b]52;c;eA==\x07\x1b]5522;type=read;\x07\x1b]9;note\x07\x07\x1b]2;x\x07\x1b[6n\x1b[18t\x1b]7;x\x07\x1b[?996n\x1b[?2026h\x1bc"); // The reset ends the hold that began just before.
     const cut = results.length;
     terminal.onPtyWrite(null);
     terminal.vtWrite("\x1b[c");
@@ -345,6 +348,7 @@ const cases: Record<string, () => string> = {
       () => terminal.mode(wrong(undefined)), () => terminal.mode(wrong(70_000)), () => terminal.mode(wrong(4321)), () => terminal.setMode(wrong(4321), true), () => terminal.setMode(Mode.INSERT, wrong(1)), () => terminal.setDefaultMode(Mode.ALT_SCREEN, true),
       () => terminal.onPtyWrite(wrong("x")), () => terminal.onSize(wrong(5)),
       () => { terminal.continuationMaxBytes = -1; }, () => { terminal.continuationMaxBytes = wrong(null); }, () => { terminal.resizePullScrollback = wrong(1); }, () => terminal.onDesktopNotification(wrong({})),
+      () => terminal.onClipboardRead(wrong(true)), () => terminal.onClipboardWrite(wrong(true)), () => { terminal.clipboardWriteMaxBytes = 0.5; }, () => { terminal.clipboardWriteMaxBytes = wrong(undefined); },
     ].map(attempt).join();
   },
   "bad answers to a size query": () => {
@@ -538,12 +542,12 @@ function countCalls(name: keyof Library["symbols"] & `${string}_free`): () => nu
 }
 
 /** Resident memory after a warm-up, and after `count` more. */
-async function memory(count: number, step: (i: number) => void): Promise<string> {
-  for (let i = 0; i < 500; i++) step(i);
+async function memory(count: number, step: (i: number) => void | Promise<void>): Promise<string> {
+  for (let i = 0; i < 500; i++) await step(i);
   await settle();
   const before = megabytes();
   for (let i = 0; i < count; i++) {
-    step(i);
+    await step(i);
     if (i % 100 === 99) await Bun.sleep(0); // Finalizers need the event loop.
   }
   await settle();
@@ -551,6 +555,54 @@ async function memory(count: number, step: (i: number) => void): Promise<string>
 }
 
 const longCases: Record<string, () => Promise<string>> = {
+  "answers that come too late": async () => {
+    const ends: ((terminal: Terminal) => unknown)[] = [(terminal) => terminal.close(), (terminal) => terminal.reset(), (terminal) => terminal.onClipboardRead(null), () => {}];
+    const answers: string[] = [], secret = new Uint8Array(100_000).fill(65);
+    for (let i = 0; i < 400; i++) {
+      const terminal = open(), decide: ((reply: ClipboardReadReply | null) => void)[] = [];
+      terminal.onPtyWrite((_, data) => { answers.push(`${i % 4}: ${data.length > 100_000}`); });
+      terminal.onClipboardRead(() => new Promise((resolve) => { decide.push(resolve); }));
+      terminal.vtWrite("\x1b]52;c;?\x07\x1b]5522;type=read;dGV4dC9wbGFpbg==\x07");
+      ends[i % 4]!(terminal);
+      Bun.gc(i % 50 === 0);
+      for (const resolve of [...decide, ...decide]) resolve({ contents: [{ mime: "text/plain", data: secret }] });
+      await Bun.sleep(0);
+      terminal.close();
+    }
+    return `${answers.length}: ${[...new Set(answers)].join()}`;
+  },
+  "5000 clipboard questions": () => memory(5000, async (i) => {
+    const text = `clipboard ${i} `.repeat(100), data = Buffer.from(text).toString("base64"), reply = { contents: [{ mime: "text/plain", data: text }], available: ["text/plain"] };
+    const all = `\x1b]52;c;${data}\x07\x1b]52;c;?\x07\x1b]5522;type=read;Lg==\x07\x1b]5522;type=write\x07\x1b]5522;type=wdata:mime=dGV4dC9wbGFpbg==;${data}\x07\x1b]5522;type=wdata\x07`;
+    using terminal = new Terminal(80, 24), closed = new Terminal(80, 24);
+    const answers: Uint8Array[] = [];
+    let written = 0, later = false;
+    for (const each of [terminal, closed]) {
+      each.onPtyWrite((_, data) => { answers.push(data); });
+      each.onClipboardWrite((_, { contents }) => { written += contents[0]!.data.length; return later ? Promise.resolve(true) : true; });
+      each.onClipboardRead(() => (later ? Promise.resolve(reply) : reply));
+    }
+    const check = (right: boolean): void => { if (!right) throw new Error("wrong result"); };
+    terminal.vtWrite(all);
+    check(answers.length === 3);
+    later = true;
+    terminal.vtWrite(all);
+    closed.vtWrite(all);
+    closed.close();
+    check(answers.length === 3);
+    await Bun.sleep(0);
+    check(answers.length === 6 && written === 6 * text.length);
+  }),
+  "forgotten with a question open": async () => {
+    const freed = countCalls("ghostty_terminal_free");
+    const result = await memory(3000, () => {
+      const terminal = new Terminal(80, 24);
+      terminal.onPtyWrite(() => terminal.cols);
+      terminal.onClipboardRead(() => new Promise(() => terminal.cols)); // Which never comes.
+      terminal.vtWrite("some text\x1b]52;c;?\x07");
+    });
+    return JSON.stringify({ ...JSON.parse(result), freed: freed() });
+  },
   "forgotten decoders": async () => {
     const freed = countCalls("ghostty_snapshot_decoder_free"), terminals = countCalls("ghostty_terminal_free"), bytes = everyRecord();
     const result = await memory(3000, (i) => {

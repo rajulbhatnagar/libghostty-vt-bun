@@ -1,5 +1,6 @@
 import { JSCallback, ptr, toArrayBuffer, type Pointer } from "bun:ffi";
 import type { Rgb } from "./cell.ts";
+import { LateAnswer, readClipboardRead, readClipboardWrite, replyToRead, replyToWrite, type ClipboardRead, type ClipboardReadReply, type ClipboardWrite } from "./clipboard.ts";
 import { check, checkFlag, checkInteger, GhosttyError } from "./error.ts";
 import { CURSOR_STYLES, type CursorStyle } from "./cursor.ts";
 import { encodeSnapshot } from "./decoder.ts";
@@ -12,7 +13,7 @@ import { Mode } from "./mode.ts";
 import { SHAPES, type Shape } from "./mouse.ts";
 import * as selecting from "./selection.ts";
 import type { Selection, SelectLineOptions, SelectWordOptions } from "./selection.ts";
-import { copyBytes, decode, encode } from "./text.ts";
+import { copyBytes, encode, readStringAt } from "./text.ts";
 import * as values from "./values.ts";
 
 /** One call into the library that may run callbacks. Calls nest when a callback feeds another terminal. */
@@ -22,6 +23,8 @@ interface Call {
   readonly input: Uint8Array | null;
   readonly outer: Call | null;
   errors: unknown[] | null;
+  /** A question that was just left for later. The next thing the library writes is its refusal. */
+  late: LateAnswer | null;
 }
 
 let current: Call | null = null;
@@ -84,10 +87,12 @@ interface Callbacks {
   renderHold: ((terminal: Terminal, held: boolean) => void) | null;
   reset: ((terminal: Terminal) => void) | null;
   desktopNotification: ((terminal: Terminal, notification: DesktopNotification) => void) | null;
+  clipboardWrite: ((terminal: Terminal, write: ClipboardWrite) => boolean | Promise<boolean>) | null;
+  clipboardRead: ((terminal: Terminal, read: ClipboardRead) => ClipboardReadReply | null | Promise<ClipboardReadReply | null>) | null;
 }
 const NO_CALLBACKS: Readonly<Callbacks> = {
   bell: null, ptyWrite: null, titleChanged: null, size: null, pwdChanged: null, colorScheme: null, deviceAttributes: null, renderHold: null, reset: null,
-  desktopNotification: null,
+  desktopNotification: null, clipboardWrite: null, clipboardRead: null,
 };
 
 /** Runs one of the user's callbacks. An error waits for the call into the library to return, because it cannot pass through. */
@@ -103,13 +108,36 @@ function answer<T>(otherwise: T, run: (terminal: Terminal, callbacks: Callbacks)
   }
 }
 
+/** Gives the library an answer that is there already, with `reply`. One that is still to come goes to the program by itself. */
+function answerQuestion<T extends ClipboardReadReply | boolean | null>(terminal: Terminal, late: LateAnswer, run: () => T | Promise<T>, reply: (answer: T) => void): void {
+  const call = current!;
+  call.late = null;
+  const answer = run();
+  if (typeof (answer as Promise<T> | null | undefined)?.then !== "function") return reply(answer as T);
+  call.late = late;
+  const asker = askerOf(terminal);
+  const finish = (answer: T | null): void => {
+    const data = askerOf(terminal) === asker ? late.bytes(answer) : null;
+    try {
+      if (data !== null) callbacksOf(terminal).ptyWrite?.(terminal, data); // A closed terminal has no callbacks.
+    } catch {
+      // There is no call to throw it from, and most likely the program is gone.
+    }
+  };
+  Promise.resolve(answer).then(finish, () => finish(null));
+}
+
 // The library only calls back during a call we made, so one native callback serves every terminal and `current` says
 // which one it is for. Nothing outside JavaScript ever refers to a Terminal, so a forgotten one is collected.
 const makeNative: Readonly<Record<keyof Callbacks, () => JSCallback>> = {
   bell: () => new JSCallback(() => answer(undefined, (terminal, { bell }) => bell?.(terminal)), c.CALLBACKS.TerminalBellFn),
   titleChanged: () => new JSCallback(() => answer(undefined, (terminal, { titleChanged }) => titleChanged?.(terminal)), c.CALLBACKS.TerminalTitleChangedFn),
   ptyWrite: () => new JSCallback((_terminal: Pointer, _userdata: Pointer, data: Pointer, length: bigint) =>
-    answer(undefined, (terminal, { ptyWrite }) => ptyWrite?.(terminal, copyBytes(data, Number(length)))), c.CALLBACKS.TerminalWritePtyFn),
+    answer(undefined, (terminal, { ptyWrite }) => {
+      const bytes = copyBytes(data, Number(length)), { late } = current!;
+      current!.late = null;
+      if (late === null || !late.hold(bytes)) ptyWrite?.(terminal, bytes);
+    }), c.CALLBACKS.TerminalWritePtyFn),
   size: () => new JSCallback((_terminal: Pointer, _userdata: Pointer, out: Pointer) =>
     answer(false, (terminal, { size }) => writeSize(out, size?.(terminal) ?? null)), c.CALLBACKS.TerminalSizeFn),
   pwdChanged: () => new JSCallback(() => answer(undefined, (terminal, { pwdChanged }) => pwdChanged?.(terminal)), c.CALLBACKS.TerminalPwdChangedFn),
@@ -126,11 +154,21 @@ const makeNative: Readonly<Record<keyof Callbacks, () => JSCallback>> = {
   reset: () => new JSCallback(() => answer(undefined, (terminal, { reset }) => reset?.(terminal)), c.CALLBACKS.TerminalResetFn),
   desktopNotification: () => new JSCallback((_terminal: Pointer, _userdata: Pointer, notification: Pointer) =>
     answer(undefined, (terminal, { desktopNotification }) => desktopNotification?.(terminal, readNotification(notification))), c.CALLBACKS.TerminalDesktopNotificationFn),
+  clipboardWrite: () => new JSCallback((_terminal: Pointer, _userdata: Pointer, request: Pointer) =>
+    answer(undefined, (terminal, { clipboardWrite }) => {
+      const write = readClipboardWrite(request);
+      answerQuestion(terminal, new LateAnswer(null), () => clipboardWrite?.(terminal, write) ?? false, (done) => replyToWrite(request, done));
+    }), c.CALLBACKS.TerminalClipboardWriteFn),
+  clipboardRead: () => new JSCallback((_terminal: Pointer, _userdata: Pointer, request: Pointer) =>
+    answer(undefined, (terminal, { clipboardRead }) => {
+      const read = readClipboardRead(request);
+      answerQuestion(terminal, new LateAnswer(read), () => clipboardRead?.(terminal, read) ?? null, (reply) => replyToRead(request, reply));
+    }), c.CALLBACKS.TerminalClipboardReadFn),
 };
 const OPTIONS = {
   bell: "BELL", ptyWrite: "WRITE_PTY", titleChanged: "TITLE_CHANGED", size: "SIZE", pwdChanged: "PWD_CHANGED",
   colorScheme: "COLOR_SCHEME", deviceAttributes: "DEVICE_ATTRIBUTES", renderHold: "RENDER_HOLD", reset: "RESET",
-  desktopNotification: "DESKTOP_NOTIFICATION",
+  desktopNotification: "DESKTOP_NOTIFICATION", clipboardWrite: "CLIPBOARD_WRITE", clipboardRead: "CLIPBOARD_READ",
 } as const;
 const natives: Partial<Record<keyof Callbacks, JSCallback>> = {};
 
@@ -152,9 +190,7 @@ function writeSize(out: Pointer, size: SizeReportSize | null): boolean {
 
 function readNotification(notification: Pointer): DesktopNotification {
   const at = c.TerminalDesktopNotification, view = new DataView(toArrayBuffer(notification, 0, at.SIZE));
-  const text = (string: number): string =>
-    decode(copyBytes(Number(view.getBigUint64(string + c.String.ptr, true)) as Pointer, Number(view.getBigUint64(string + c.String.len, true))));
-  return { title: text(at.title), body: text(at.body) };
+  return { title: readStringAt(view, at.title), body: readStringAt(view, at.body) };
 }
 
 function writeColorScheme(out: Pointer, scheme: ColorScheme | null): boolean {
@@ -179,6 +215,8 @@ function freeTerminal(box: HandleBox): void {
 
 let callbacksOf: (terminal: Terminal) => Callbacks;
 let countChange: (terminal: Terminal) => void;
+/** Stands for the program in the terminal. Another one after a reset, which must not get what was meant for the one before. */
+let askerOf: (terminal: Terminal) => object;
 /** The native handle, for the rest of this package. Throws for anything but an open Terminal. */
 export let terminalHandle: (terminal: Terminal) => Pointer;
 /**
@@ -227,10 +265,12 @@ export class Terminal {
   #cursorStyle: Exclude<CursorStyle, "blockHollow"> | null = null;
   #cursorBlink: boolean | null = null;
   #resizePullScrollback = true;
+  #asker = {};
 
   static {
     callbacksOf = (terminal) => terminal.#callbacks;
     countChange = (terminal) => { terminal.#changes++; };
+    askerOf = (terminal) => terminal.#asker;
     changeCount = (terminal) => terminal.#changes;
     terminalHandle = (terminal) => {
       if (typeof terminal !== "object" || terminal === null || !(#box in terminal)) {
@@ -311,9 +351,13 @@ export class Terminal {
     rethrow(call);
   }
 
-  /** Back to how it was when new, with an empty screen and no history. The size, the callbacks, the limits, and the defaults stay. */
+  /**
+   * Back to how it was when new, with an empty screen and no history. The size, the callbacks, the limits, and the defaults stay.
+   * Clipboard questions still open are dropped, so the next program does not get the answers.
+   */
   reset(): void {
     const handle = this.#changeable();
+    this.#asker = {};
     const call = this.#enter(null);
     try {
       const { symbols } = native();
@@ -336,6 +380,7 @@ export class Terminal {
    * Sets what happens when a program rings the bell, replacing any earlier callback. `null` removes it.
    *
    * This and the other callbacks run in the middle of `vtWrite`. They may read this terminal, but not change or close it.
+   * Only `onPtyWrite` can also run later, for an answer about the clipboard that took its time.
    */
   onBell(callback: ((terminal: Terminal) => void) | null): void { this.#on("bell", callback); }
 
@@ -378,6 +423,24 @@ export class Terminal {
    * computer, so do not take the text for your own.
    */
   onDesktopNotification(callback: ((terminal: Terminal, notification: DesktopNotification) => void) | null): void { this.#on("desktopNotification", callback); }
+
+  /**
+   * Sets what happens when a program writes to the clipboard (OSC 52, OSC 1337, or OSC 5522). Any program can, also one on
+   * another computer. Return `true` once it is there and `false` if it is not, or a promise for that. Only programs that
+   * use OSC 5522, the Kitty protocol, hear which.
+   */
+  onClipboardWrite(callback: ((terminal: Terminal, write: ClipboardWrite) => boolean | Promise<boolean>) | null): void { this.#on("clipboardWrite", callback); }
+
+  /**
+   * Sets what a program gets when it asks for the clipboard (OSC 52 or OSC 5522). **Any program can ask, also one on
+   * another computer, and there can be a password on it. So ask the person first.** Return `null` to refuse, as happens
+   * without this. To take your time, return a promise. The terminal goes on meanwhile.
+   *
+   * The answer goes out through `onPtyWrite`, in the form that the program asked in. A promise that is rejected, or gives
+   * something wrong, refuses, without an error that you would see. If the terminal was closed or `reset()` meanwhile,
+   * nothing is sent. Set a time limit of your own: the program waits, and may be gone by the time you answer.
+   */
+  onClipboardRead(callback: ((terminal: Terminal, read: ClipboardRead) => ClipboardReadReply | null | Promise<ClipboardReadReply | null>) | null): void { this.#on("clipboardRead", callback); }
 
   /**
    * Types text into the program as a paste, in the form it asked for. The bytes go out through `onPtyWrite`, so set that first.
@@ -516,7 +579,7 @@ export class Terminal {
    * Saves the whole terminal as bytes: both screens, the history, modes, colors, limits, title, and even a sequence that the
    * output so far ends in the middle of. A `snapshot.Decoder` loads them, in this library or any other build of the same version.
    *
-   * They leave out the callbacks, how far it is scrolled, what is selected, `continuationMaxBytes`, and
+   * They leave out the callbacks, how far it is scrolled, what is selected, `continuationMaxBytes`, `clipboardWriteMaxBytes`, and
    * `resizePullScrollback`. Set those again. `defaultCursorStyle` and `defaultCursorBlink` do come along, but both say `null`
    * in the loaded terminal, because the library does not give them back.
    *
@@ -673,6 +736,20 @@ export class Terminal {
     const packed = values.packLimit(checkInteger(limit, 0, Number.MAX_SAFE_INTEGER, "continuationMaxBytes"), "continuationMaxBytes");
     values.set(this.#changeable(), "CONTINUATION_MAX_BYTES", packed);
   }
+  /**
+   * How much a program may write to the clipboard at a time with the Kitty protocol (OSC 5522), in bytes. 64 MiB at first,
+   * and `null` is no limit. More than that is refused without a call to `onClipboardWrite`. A write that has begun keeps the limit it began with.
+   *
+   * It does not apply to the older sequences (OSC 52 and OSC 1337). For those the library stops at 8 MiB of base64, or 6 MB.
+   */
+  get clipboardWriteMaxBytes(): number | null {
+    const limit = values.getSize(this.#open(), "CLIPBOARD_WRITE_MAX_BYTES");
+    return limit !== null && limit <= Number.MAX_SAFE_INTEGER ? limit : null; // The library says "no limit" with its largest number.
+  }
+  set clipboardWriteMaxBytes(limit: number | null) {
+    const packed = values.packLimit(limit, "clipboardWriteMaxBytes");
+    values.set(this.#changeable(), "CLIPBOARD_WRITE_MAX_BYTES", packed);
+  }
   /** Some output was lost to an internal failure, such as running out of memory. It stays true. */
   get didVtProcessingError(): boolean { return values.getFlag(this.#open(), "VT_PROCESSING_ERROR"); }
 
@@ -759,7 +836,7 @@ export class Terminal {
 
   #enter(input: Uint8Array | null): Call {
     this.#inCall = true;
-    return (current = { terminal: this, input, outer: current, errors: null });
+    return (current = { terminal: this, input, outer: current, errors: null, late: null });
   }
 
   #leave(call: Call): void {

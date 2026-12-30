@@ -1,6 +1,7 @@
 export { GhosttyError, type ErrorCode } from "./error.ts";
 export { loadLibrary } from "./library.ts";
 export { Terminal, type ColorScheme, type DesktopNotification, type PasteOptions, type Scrollbar, type ScrollViewport, type SizeReportSize } from "./terminal.ts";
+export type { ClipboardContent, ClipboardLocation, ClipboardRead, ClipboardReadReply, ClipboardReplyContent, ClipboardWrite } from "./clipboard.ts";
 export { Mode } from "./mode.ts";
 export { RenderState, type Colors, type Cursor, type Dirty, type Row, type Snapshot } from "./render.ts";
 export type { Cell, CellWide, Rgb, Style, StyleColor, Underline } from "./cell.ts";
