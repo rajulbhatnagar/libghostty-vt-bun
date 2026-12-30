@@ -144,18 +144,17 @@ describe.each(["JIT", "AOT"] as const)("in its own process, %s", (mode) => {
 });
 
 describe("a program that only imports these bindings", () => {
-  const source = join(import.meta.dir, "program.ts");
-  const screen = ["hello \u4f60\u597d", "from a program", '{"bells":1,"bold":true,"fg":2}', '{"answers":["[2;15R"],"title":"title","history":3,"top":"h","view":"hello"}',
-    '{"key":"^[[A","mouse":"^[[<0;1;1M","pasted":"asted","found":"program","word":"hello"}'];
+  const source = join(import.meta.dir, "program-files.ts");
+  const screen = readFileSync(join(import.meta.dir, "program.txt"), "utf8").trim().split("\n");
   const bundle = (format: string): string[] => {
     const folder = join(work, `bundle-${format}`);
     const built = run([process.execPath, "build", "--target=bun", `--format=${format}`, `--outdir=${folder}`, source]);
     if (built.code !== 0) throw new Error(built.out);
-    return [process.execPath, join(folder, "program.js")];
+    return [process.execPath, join(folder, "program-files.js")];
   };
-  const check = (_: string, command: () => string[], last: object): void => {
+  const check = (_: string, command: () => string[], last: { aot: boolean; embedded: boolean[] }): void => {
     const { code, out } = run(command());
-    expect(out.split("\n")).toEqual([...screen, JSON.stringify(last)]);
+    expect(out.split("\n")).toEqual([...screen, JSON.stringify({ aot: last.aot }), JSON.stringify({ embedded: last.embedded })]);
     expect(code).toBe(0);
   };
 
@@ -175,8 +174,8 @@ describe("a program that only imports these bindings", () => {
     const copy = join(work, "no-prebuilds");
     cpSync(join(import.meta.dir, "..", "src"), join(copy, "src"), { recursive: true });
     writeFileSync(join(copy, "main.ts"), 'import { Terminal } from "./src/index.ts";\nnew Terminal(20, 2);\n');
-    expect(run([compile(join(copy, "main.ts"), "no-library")]).out).toContain("does not have both native files");
-    expect(run([process.execPath, join(copy, "main.ts")]).out).toContain("does not have both native files");
+    expect(run([compile(join(copy, "main.ts"), "no-library")]).out).toContain(`the native files for ${currentPlatform()} are missing`);
+    expect(run([process.execPath, join(copy, "main.ts")]).out).toContain(`the native files for ${currentPlatform()} are missing`);
   }, 60_000);
 
   test("a library of your own needs only the helper to be built", () => {

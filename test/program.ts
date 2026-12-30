@@ -1,6 +1,6 @@
-// A whole program, to run as it is, bundled, or compiled. Prints a screen, then where the library and its helper came from.
+// A whole program, to run as it is, bundled, or compiled, from here or with the package. Prints what is in program.txt, then
+// whether it was compiled ahead of time.
 import { Formatter, key, mouse, RenderState, Search, Terminal } from "../src/index.ts";
-import { native } from "../src/library.ts";
 
 using terminal = new Terminal(20, 2);
 using state = new RenderState();
@@ -37,6 +37,4 @@ try {
 } catch {
   aot = true;
 }
-// The folder of files inside a compiled program. On Windows it is on a drive that does not exist.
-const embedded = [native().path, native().helperPath].map((path) => /^(\/\$bunfs\/|B:[\\/]~BUN[\\/])/.test(path));
-console.log(JSON.stringify({ aot, embedded }));
+console.log(JSON.stringify({ aot }));

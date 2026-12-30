@@ -1,4 +1,5 @@
-# Builds the native files for every platform, and runs the same tests on each. Publishes nothing and needs no secret.
+# Builds the native files for every platform and the packages from them, and runs the same tests on each. Then it installs the
+# packages on each. Publishes nothing and needs no secret.
 name: Test
 on:
   push:
@@ -75,9 +76,37 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  test:
+  package:
     needs: build
-    # Also when one build failed, so that the other platforms are still tested.
+    name: Packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: prebuilds-*
+          path: prebuilds
+          merge-multiple: true
+      - run: bun install --frozen-lockfile
+      - run: bun run check:notices
+      - run: bun run package
+      - run: bun run try:package
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package
+          path: build/*.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  test:
+    needs: [build, package]
+    # Also when one build or the packages failed, so that the other platforms are still tested.
     if: ${{ !cancelled() && needs.build.result != 'skipped' }}
     name: Test ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
@@ -88,16 +117,18 @@ jobs:
         include:
           - { platform: darwin-arm64, runner: macos-15 }
           - { platform: darwin-x64, runner: macos-15-intel }
-          - { platform: linux-arm64, runner: ubuntu-24.04-arm }
-          - { platform: linux-x64, runner: ubuntu-24.04 }
+          - { platform: linux-arm64, runner: ubuntu-24.04-arm, glibc: true }
+          - { platform: linux-x64, runner: ubuntu-24.04, glibc: true }
           - { platform: linux-arm64-musl, runner: ubuntu-24.04-arm, alpine: true }
           - { platform: linux-x64-musl, runner: ubuntu-24.04, alpine: true }
           - { platform: win32-arm64, runner: windows-11-arm }
           - { platform: win32-x64, runner: windows-2025 }
     env:
       PLATFORM: ${{ matrix.platform }}
-      # In front of each command that has to run in Alpine. The image is Bun's own, for x64 and arm64.
+      # In front of each command that has to run in Alpine. The images are Bun's own, for x64 and arm64.
       IN: ${{ matrix.alpine && 'docker run --rm --volume .:/repo --workdir /repo oven/bun:1.5.0-alpine@sha256:7e147893b5d516a55e86dddb9e2613c9ff255533f43d88ae870f5fc86e897645' || '' }}
+      # Where the packages are tried on Linux.
+      CLEAN: ${{ matrix.alpine && 'oven/bun:1.5.0-alpine@sha256:7e147893b5d516a55e86dddb9e2613c9ff255533f43d88ae870f5fc86e897645' || matrix.glibc && 'oven/bun:1.5.0-slim@sha256:87bb0c95059d336a4f0eeb75385e4035a6027e7323ac0d91587c2fa83e44123d' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -126,3 +157,19 @@ jobs:
       - name: The native files are the recorded ones
         if: ${{ !cancelled() }}
         run: bun run check:library
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: package
+          path: package
+      # On Linux in a container without network that has only the packages, the script, and the program it runs.
+      - name: The packages, installed in an empty folder
+        if: ${{ !cancelled() }}
+        run: |
+          if [ -n "$CLEAN" ]; then
+            docker run --rm --network none --volume ./package:/try/package:ro --volume ./scripts/try-package.ts:/try/scripts/try-package.ts:ro \
+              --volume ./test/program.ts:/try/test/program.ts:ro --volume ./test/program.txt:/try/test/program.txt:ro \
+              --workdir /try "$CLEAN" bun scripts/try-package.ts package
+          else
+            bun scripts/try-package.ts package
+          fi

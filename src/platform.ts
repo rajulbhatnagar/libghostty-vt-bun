@@ -35,39 +35,45 @@ export function currentPlatform(): string {
   return `${process.platform}-${process.arch}${process.platform === "linux" && isMusl() ? "-musl" : ""}`;
 }
 
+/** The npm package with the native files of one platform. It comes with these bindings, as an optional dependency. */
+export function packageOf(platform: string): string {
+  return `libghostty-vt-bun-${platform}`;
+}
+
 /**
  * The paths of this machine's files. Inside a compiled program they are the copies in the program.
  *
  * Each platform has a module of its own, which imports its two files by fixed paths, because the bundler takes only
- * what it can read in the source. When it compiles a program it drops the branches of other systems and processors, so
- * the program holds one platform's files. On Linux it holds two, for glibc and for musl: only the running program can
- * tell which it needs.
+ * what it can read in the source. `scripts/build-package.ts` makes a package of each, and then `require` names that
+ * package. When the bundler compiles a program it drops the branches of other systems and processors. On Linux it takes
+ * the files for glibc and for musl if both are there: only the running program can tell which it needs.
  */
 function importFiles(): NativeFiles | undefined {
-  if (process.platform === "darwin") {
-    if (process.arch === "arm64") return require("./platforms/darwin-arm64.ts");
-    if (process.arch === "x64") return require("./platforms/darwin-x64.ts");
+  // This `try` has to be here, around each `require`. Without it the bundler stops when a package is not installed, and
+  // on Linux only one of the two is.
+  try {
+    if (process.platform === "darwin") {
+      if (process.arch === "arm64") return require("./platforms/darwin-arm64.ts");
+      if (process.arch === "x64") return require("./platforms/darwin-x64.ts");
+    }
+    if (process.platform === "linux") {
+      if (process.arch === "arm64") return isMusl() ? require("./platforms/linux-arm64-musl.ts") : require("./platforms/linux-arm64.ts");
+      if (process.arch === "x64") return isMusl() ? require("./platforms/linux-x64-musl.ts") : require("./platforms/linux-x64.ts");
+    }
+    if (process.platform === "win32") {
+      if (process.arch === "arm64") return require("./platforms/win32-arm64.ts");
+      if (process.arch === "x64") return require("./platforms/win32-x64.ts");
+    }
+    return undefined;
+  } catch (cause) {
+    const platform = currentPlatform();
+    throw new GhosttyError("Library", `the native files for ${platform} are missing, or were when this program was compiled. They are in the package ${packageOf(platform)}, or in prebuilds/${platform}/ after a build in the repository. See "In a compiled program" and "Build and test" in the README`, { cause });
   }
-  if (process.platform === "linux") {
-    if (process.arch === "arm64") return isMusl() ? require("./platforms/linux-arm64-musl.ts") : require("./platforms/linux-arm64.ts");
-    if (process.arch === "x64") return isMusl() ? require("./platforms/linux-x64-musl.ts") : require("./platforms/linux-x64.ts");
-  }
-  if (process.platform === "win32") {
-    if (process.arch === "arm64") return require("./platforms/win32-arm64.ts");
-    if (process.arch === "x64") return require("./platforms/win32-x64.ts");
-  }
-  return undefined;
 }
 
 /** Where this machine's native files are. Throws if there are none. */
 export function nativeFiles(): NativeFiles {
-  let files;
-  try {
-    files = importFiles();
-  } catch (cause) {
-    const platform = currentPlatform();
-    throw new GhosttyError("Library", `prebuilds/${platform}/ does not have both native files, or did not when this program was compiled. See the README for how to build them`, { cause });
-  }
+  const files = importFiles();
   if (files === undefined) throw new GhosttyError("Library", `no library for ${currentPlatform()}, only for ${Object.keys(PLATFORMS).join(", ")}`);
   // A bundle in a folder has paths relative to itself. `require` starts there. `import.meta.dir` does not in a CommonJS
   // bundle, where it is the folder the source was in. It is only for the error if the file is gone.

@@ -2,7 +2,7 @@
 
 Unofficial [Bun](https://bun.com) bindings for [libghostty-vt](https://lib.ghostty.org/vt/), the terminal library from the [Ghostty](https://ghostty.org) project. Not affiliated with or endorsed by Ghostty.
 
-**Early work, not published.** You build the native library yourself, for now. What works:
+**Early work, not published.** For now you [build the packages yourself](#the-packages). What works:
 
 - `Terminal`: feed it a program's output, answer the program, scroll through the history, and read its title, cursor, modes, and colours
 - `RenderState`: read the screen as rows and cells, with text, colours, and styles, and see which rows changed
@@ -11,9 +11,21 @@ Unofficial [Bun](https://bun.com) bindings for [libghostty-vt](https://lib.ghost
 - `key`, `mouse`, `focus`, and `paste`: turn what a person does into the bytes a program expects
 - `Selection`, `SelectionGesture`, and `Search`: select, copy, and find text, history included
 
-Next comes packaging. [The plan](docs/PLAN.md) has the order.
+Next comes publishing. [The plan](docs/PLAN.md) has the order.
 
 **Platforms:** Mac, Linux with glibc or musl, and Windows, each on x64 and arm64. A platform counts as supported once every test passes on it, and [the latest runs](https://github.com/rajulbhatnagar/libghostty-vt-bun/actions/workflows/test.yml) show that for each.
+
+## Install
+
+You need [Bun](https://bun.com) 1.5. Nothing is on npm yet, so install the two package files that you [built](#the-packages), the main one and the one for your platform:
+
+```sh
+bun add ./libghostty-vt-bun-0.0.0.tgz ./libghostty-vt-bun-linux-x64-0.0.0.tgz
+```
+
+Until they are published, Bun warns that it cannot find the platform packages on npm. That is harmless.
+
+Once they are, `bun add libghostty-vt-bun` will be enough. The native files are in a package of their own for each platform, and Bun installs only the one that fits, about 1 MB to download. There are no other dependencies, and no script runs when you install it. TypeScript also needs `@types/bun`, as in every Bun project.
 
 ## Use
 
@@ -125,6 +137,7 @@ bun run fetch:wasm         # the tests compare with it
 bun run test               # every test, with the JIT and compiled ahead of time
 bun run check              # types only
 bun run check:generated    # src/generated.ts is what the library's source gives
+bun run check:notices      # so are the licences in THIRD-PARTY-NOTICES.txt
 bun test/bench.ts          # speed
 ```
 
@@ -140,9 +153,23 @@ bun run check:library                          # compares all files with native/
 
 The names are `darwin-arm64`, `darwin-x64`, `linux-arm64`, `linux-x64`, `linux-arm64-musl`, `linux-x64-musl`, `win32-arm64`, and `win32-x64`. [native/checksums.txt](native/checksums.txt) has the checksum of every file. Zig 0.17.0 on Linux x64 gives exactly those.
 
-[The workflow](.github/workflows/test.yml) builds all of them and runs every test on each platform.
+[The workflow](.github/workflows/test.yml) builds all of them and the packages, runs every test on each platform, and installs the packages there.
 
 The tests replay [recordings](test/recordings) of a shell, `less`, `vim`, and `tmux`, and compare every cell with the official WebAssembly build of the library, and so do the tests of keys, mouse, paste, selection, and search. One test drives the real `vim`, and is skipped where there is none, and on Windows. `fetch:wasm` downloads that and checks its signature. `bun scripts/record.ts` makes new recordings.
+
+### The packages
+
+```sh
+bun run build:library all   # once, about 20 minutes. Later: bun run build:library --helper all
+bun run package             # nine files in build/: the main package, and one for each platform
+bun run try:package         # installs them in an empty folder, and runs a program with them in every way
+```
+
+`package` turns `src/` into JavaScript with type declarations, and refuses native files that are not the recorded ones. It lists all that is in each package. The same files always give the same packages, byte for byte. Nothing is published.
+
+The main package, `libghostty-vt-bun`, lists the others as optional dependencies of exactly its own version, so all nine always belong together. Their names end in the platform, as in `libghostty-vt-bun-darwin-arm64`.
+
+Each run of the workflow also keeps the packages it made for a week, as the artifact `package`.
 
 ## A new version of the library
 
@@ -152,11 +179,24 @@ The tests replay [recordings](test/recordings) of a shell, `less`, `vim`, and `t
 bun run compare 1.1.0 1.2.0   # what changed. Fails if anything was removed or changed
 ```
 
-If only additions show, set `VERSION` in `scripts/source.ts`, mark any new functions in `docs/SURFACE.md`, and run `bun run generate`. These commands download the source, check its signature, and need no Zig.
+If only additions show, set `VERSION` in `scripts/source.ts`, mark any new functions in `docs/SURFACE.md`, run `bun run generate`, and bring `THIRD-PARTY-NOTICES.txt` up to date until `bun run check:notices` passes. These commands download the source, check its signature, and need no Zig.
 
 ## In a compiled program
 
-`bun compile` and `bun build --compile` put the library and its helper inside your program. There is nothing to add: import these bindings and compile. The program holds the files of the system and processor it is compiled for. On Linux it holds those for glibc and for musl, about 2.5 MB more, and picks the right ones when it starts.
+`bun compile` and `bun build --compile` put the library and its helper inside your program. There is nothing to add: import these bindings and compile.
+
+**To compile for another platform, install its package first.** Otherwise the program is still made, and stops with an error when it first uses the library. For Alpine, for example:
+
+```sh
+bun install --os=linux --cpu=x64 --libc=musl
+bun build --compile --target=bun-linux-x64-musl app.ts
+```
+
+This adds it next to your own platform's. When a Linux program is compiled with both the glibc and the musl package installed, it holds the files of both, about 2.5 MB more, and uses the right ones.
+
+Until the packages are published, add the package file instead: `bun add --os=linux --cpu=x64 --libc=musl ./libghostty-vt-bun-linux-x64-musl-0.0.0.tgz`.
+
+**On Linux, `bun compile` and `bun --aot` warn that they could not resolve a package,** the one for the other C library, musl or glibc. That is harmless: a program needs only its own. A finished program does not print it.
 
 While you work in this repository, a program can only hold what you have built. On Linux, `bun build --compile` stops unless both `linux-x64` and `linux-x64-musl` are there (or both for arm64).
 
@@ -172,4 +212,4 @@ To use a library of your own, call `loadLibrary(path)` before anything else.
 
 These bindings are under the [MIT licence](LICENSE).
 
-libghostty-vt is a separate project, also under MIT, with its own copyright notice. That notice, and those of the projects compiled into the library, must go along whenever its files are shipped. This repository contains none of its files.
+libghostty-vt is a separate project, also under MIT, with its own copyright notice. That notice, and those of the projects compiled into the library, are in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt). It is in every package, and must go along whenever the native files are shipped, also inside a compiled program. This repository contains none of those files.

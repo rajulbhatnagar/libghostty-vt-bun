@@ -27,7 +27,7 @@ It does not change the public interface, but it settles it: nothing that reads a
 
 **Before publishing:** ask about the name (section 10). The licence is settled: MIT.
 
-**Done so far:** steps 1 to 4 and step 7. What building them changed in this plan is marked with the step, such as "step 1", below.
+**Done so far:** steps 1 to 5 and step 7. What building them changed in this plan is marked with the step, such as "step 1", below.
 
 ## Choices for the owner
 
@@ -37,7 +37,7 @@ It does not change the public interface, but it settles it: nothing that reads a
 | 2 | FFI or WebAssembly? | FFI, as asked | See below. The TypeScript layer stays, steps 4 and 5 shrink a lot |
 | 3 | Start fresh, or extend `libghostty-vt` on npm? | Fresh | Move someone else's code to 1.x, with their agreement |
 | 4 | Which platforms first? | Linux x64, Mac arm64, then the rest | Only step 4 moves |
-| 5 | One package, or one per platform? | One package holding all | Smaller installs, more work per release |
+| 5 | One package, or one per platform? | **Decided: one per platform**, and a main one that lists them as optional dependencies (step 5). Most native packages on npm do it this way | - |
 | 6 | Package name | `libghostty-vt-bun`, free on npm today | Ask Ghostty first either way (section 10) |
 
 **Choice 2 is closer than it looks.** WebAssembly reads the screen as fast (20 us with the JIT, 48 us under AOT). It is one official file for every platform, needs no C, and a bad pointer is an ordinary error. With FFI, a bad pointer ends the whole Bun process. FFI's gain is feeding bytes: about twice as fast with the JIT and almost three times under AOT. WebAssembly still manages 67 MB/s or more. Pick FFI for heavy output, or WebAssembly if one crash would take down something important. The low-level calls sit behind one small module, so changing later is cheap.
@@ -233,10 +233,10 @@ A frame at 60 Hz is 16,700 us. The slowest case found was a screen full of famil
 
 - **Building:** `scripts/build-library.ts` makes every file on one Linux machine with Zig 0.17, 1.9 to 2.7 MB each and about 3 minutes for each library built from source. The same source and Zig give the same bytes, so `native/checksums.txt` records them and the workflow checks them (step 4).
 - **Trust:** check the source's signature before building, and publish our own checksums.
-- **Finding it:** a path from the caller, then the file that comes with the package, then a clear error. No download at install.
-- **Compiled programs:** both files are embedded without any step by the user (step 4). They must be imported by fixed paths, so each platform has a module of its own, `src/platforms/<name>.ts`, that imports its two files. The bundler drops the branches of other systems and processors. It cannot tell glibc from musl, so a Linux program carries both, about 2.5 MB more, and picks one when it starts. `bun compile` builds only for the machine it runs on. `bun build --compile` can build for others, and then embeds the files of its target.
+- **Finding it:** a path from the caller, then the file in the package for this platform, then an error that names that package. No download at install.
+- **Compiled programs:** both files are embedded without any step by the user (step 4). They must be imported by fixed paths, so each platform has a module of its own, `src/platforms/<name>.ts`, that imports its two files. The bundler drops the branches of other systems and processors. It cannot tell glibc from musl, so a Linux program carries both if both are installed. Normally only one is, and that is enough: Bun itself, inside the program, is made for one of them (step 5). `bun compile` builds only for the machine it runs on. `bun build --compile` can build for others, and then embeds the files of its target.
 - **glibc or musl:** Bun's own process report names the glibc version it runs with. None means musl (step 4).
-- **Types:** ship JavaScript with declarations. AOT type-checks TypeScript, and an error in our source would stop a user's build.
+- **Types:** ship JavaScript with declarations. AOT type-checks TypeScript, and an error in our source would stop a user's build. Compiled ahead of time, the JavaScript is as fast as the source (step 5).
 
 ## 8. Tests and automation
 
@@ -248,15 +248,32 @@ A frame at 60 Hz is 16,700 us. The slowest case found was a screen full of famil
 - **Dropped: xterm.js (step 3).** It is another engine, so a difference would say something about Ghostty's engine, not about these bindings. The WebAssembly file finds every bindings bug it could.
 - **Memory and misuse:** thousands of terminals with callbacks, closed and forgotten. Each mistake in section 5 runs in its own process and must throw, not crash.
 
-GitHub runners cover all of it: `ubuntu-24.04`, `ubuntu-24.04-arm`, `macos-15`, `macos-15-intel`, `windows-2025`, `windows-11-arm`, with Alpine containers for musl. These are standard runners, free for a public repository. [The workflow](../.github/workflows/test.yml) builds every file on Linux, then runs the same tests on each platform. It has read-only permissions, no secrets, and every action pinned to a commit (step 4).
+GitHub runners cover all of it: `ubuntu-24.04`, `ubuntu-24.04-arm`, `macos-15`, `macos-15-intel`, `windows-2025`, `windows-11-arm`, with Alpine containers for musl. These are standard runners, free for a public repository. [The workflow](../.github/workflows/test.yml) builds every file on Linux, then runs the same tests on each platform. It has read-only permissions, no secrets, and every action pinned to a commit (step 4). It also makes the packages and installs them on each platform, on Linux in a container that has nothing else and no network (step 5).
 
 ## 9. Packaging and versions
 
-One package: `dist/`, `native/` (helper source), `prebuilds/<platform>/`. Our own version numbers, from 0.1.0. A new library version is at least a minor release, and `libraryVersion` reports it. 1.0 waits for tests on every platform and one real user.
+Nine packages with the same version. `bun run package` makes them, and stops if a file is missing, is not the recorded one, or does not belong (step 5).
+
+| Package | Holds |
+|---|---|
+| `libghostty-vt-bun` | `dist/`. Lists the others in `optionalDependencies`, at exactly its own version |
+| `libghostty-vt-bun-<platform>`, eight times | The library, the helper, their checksums, and an `index.js` that imports both. Says with `os`, `cpu`, and on Linux `libc` where it belongs |
+
+All have the licence and `THIRD-PARTY-NOTICES.txt`.
+
+- **The eight are published first, the main one last.** An install of the main one in between would lack its native files, with only a warning.
+- **`package.json` in the repository does not list the eight.** `bun install` would look for a version that is not published yet. The build adds them.
+- **Each `require` of a platform package is inside a `try`.** Otherwise the bundler stops at those that are not installed. Ahead of time, Bun still warns about the one for the other C library on Linux, and no way around that was found.
+
+- **One JavaScript file for each source file.** A single bundle would look for every platform's package at once.
+- **Bun converts `src/` and writes the declarations,** so no other tool is needed. It converts for "node": for "bun" it turns `require` into a variable, and then `bun build --compile` leaves the native files out of the program without a word.
+- **The same bytes each time,** so packages from the workflow can be compared with one made here.
+
+Our own version numbers, from 0.1.0. A new library version is at least a minor release, and `libraryVersion` reports it. 1.0 waits for tests on every platform and one real user.
 
 ## 10. Before it can be public
 
-**Licence:** libghostty-vt is MIT, so its notice must ship with the files. So must the notices of the five projects compiled into it (Highway, simdutf, uucode, wuffs, translate-c), all permissive. Our own code is MIT too, in [LICENSE](../LICENSE).
+**Licence:** libghostty-vt is MIT, so its notice must ship with the files. So must the notices of the five projects compiled into it (Highway, simdutf, uucode, wuffs, translate-c), all permissive. Building showed more (step 5): parts of Zig, LLVM's C++ headers, and, on Windows, mingw-w64, and inside those projects Unicode data, a UTF-8 decoder, X.Org's colour names, key tables from Chromium and foot, and a piece of PyTorch. All are permissive too, and all are in [THIRD-PARTY-NOTICES.txt](../THIRD-PARTY-NOTICES.txt). A script checks the five against the list in the library's own source. Our own code is MIT too, in [LICENSE](../LICENSE).
 
 **Name:** the MIT licence does not cover it. The Ghostty name and marks [belong to Hack Club](https://mitchellh.com/writing/ghostty-non-profit), its non-profit home. No published rule on using the name was found. Default: say "unofficial" first, use no logo, and ask before publishing.
 
@@ -270,7 +287,7 @@ Sizes are rough lines with tests, not counting generated code.
 | 2 | **Done.** Generator replaces the hand-written tables | Step 1 still passes. 1.0.2 to 1.1.0 shows only additions | 500 planned, 800 as built |
 | 3 | **Done.** Rest of the first release, with the helper | Every cell matches WebAssembly on recorded programs, and the round trip passes. Stale references throw | 1,000 planned, 2,800 as built |
 | 4 | **Done.** Other platforms, Mac arm64 first | Same tests on all eight, and a compiled program runs on each | 700 planned, 500 as built |
-| 5 | Automation and packaging, nothing published | The package installs and works on a clean machine | 300 |
+| 5 | **Done.** Automation and packaging, nothing published | The packages install and work on a clean machine | 300 planned, 350 as built |
 | 6 | Settle section 10, then publish 0.1.0 | The library's notices ship with its files, name question asked, and the owner publishes | - |
 | 7 | **Done, before 5 and 6.** Keys, mouse, paste, selection, search | A test drives `vim` using only this package. Every encoder matches WebAssembly. Stale selections throw | 900 planned, 3,000 as built |
 
