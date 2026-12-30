@@ -8,7 +8,7 @@ import { nativeFile, nativeFiles } from "./platform.ts";
 // Looked up alone, before anything an older library might lack.
 const ABOUT = { ghostty_version: FIRST.ghostty_version, ghostty_type_json: FIRST.ghostty_type_json } as const;
 
-const BY_VALUE = { ...FIRST_BY_VALUE, ...SECOND_BY_VALUE } as const;
+const BY_VALUE = { ...FIRST_BY_VALUE, ...SECOND_BY_VALUE, ghostty_sys_set: SECOND.ghostty_sys_set, ghostty_sys_log_stderr: SECOND.ghostty_sys_log_stderr } as const;
 
 /** The functions of `native/helper.c`. The first ones take the address of the library's function, then its arguments, with structs as pointers. */
 const HELPER = {
@@ -20,6 +20,8 @@ const HELPER = {
   helper_key_event_set_utf8: { args: ["ptr", ...BY_VALUE.ghostty_key_event_set_utf8.args], returns: "i32" },
   helper_key_event_set_win32: { args: ["ptr", ...BY_VALUE.ghostty_key_event_set_win32.args], returns: "i32" },
   helper_mouse_event_set_position: { args: ["ptr", ...BY_VALUE.ghostty_mouse_event_set_position.args], returns: "i32" },
+  helper_sys_set_decode_png: { args: ["ptr", "ptr"], returns: "i32" },
+  helper_sys_set_log: { args: ["ptr", "ptr"], returns: "i32" },
   // The library calls these. Only their addresses are used here, so what they take does not matter.
   helper_enquiry: { args: [], returns: "void" },
   helper_xtversion: { args: [], returns: "void" },
@@ -49,12 +51,13 @@ function open(path: string, helperPath: string) {
   const layout = parseLayout(String(about.ghostty_type_json()));
   const helper = openHelper(helperPath);
   const symbols = dlopen(path, { ...FIRST, ...SECOND }).symbols;
-  // Only for their addresses. Bun cannot call these, so nothing else sees them.
+  // Only for their addresses. Bun cannot call most of these, so nothing else sees them.
   const byValue = dlopen(path, BY_VALUE).symbols;
   const at = (name: keyof typeof BY_VALUE): Pointer => address(byValue[name]);
   const scrollViewport = at("ghostty_terminal_scroll_viewport"), gridRef = at("ghostty_terminal_grid_ref"), trackGridRef = at("ghostty_terminal_grid_ref_track");
   const setTracked = at("ghostty_tracked_grid_ref_set"), contains = at("ghostty_terminal_selection_contains");
   const setUtf8 = at("ghostty_key_event_set_utf8"), setWin32 = at("ghostty_key_event_set_win32"), setPosition = at("ghostty_mouse_event_set_position");
+  const setSys = at("ghostty_sys_set");
   return {
     path,
     helperPath,
@@ -75,6 +78,12 @@ function open(path: string, helperPath: string) {
     setKeyWin32: (event: Pointer, win32: Uint8Array): number => helper.helper_key_event_set_win32(setWin32, event, win32),
     /** `position` is a GhosttyMousePosition. */
     setMousePosition: (event: Pointer, position: Float32Array): number => helper.helper_mouse_event_set_position(setPosition, event, position),
+    /** Sets this thread's PNG decoder, a GhosttySysDecodePngFn. */
+    setPngDecoder: (callback: Pointer | null): number => helper.helper_sys_set_decode_png(setSys, callback),
+    /** Sets this thread's logger, a GhosttySysLogFn. */
+    setLogger: (callback: Pointer | null): number => helper.helper_sys_set_log(setSys, callback),
+    /** The library's own GhosttySysLogFn, which writes to stderr. */
+    logStderr: at("ghostty_sys_log_stderr"),
     /** What the library calls for an enquiry and for its version. The terminal's userdata is then the addresses of the two callbacks. */
     onEnquiry: address(helper.helper_enquiry),
     onXtversion: address(helper.helper_xtversion),

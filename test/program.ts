@@ -1,7 +1,7 @@
 // A whole program, to run as it is, bundled, or compiled, from here or with the package. Prints what is in program.txt, then
 // whether it was compiled ahead of time.
 import { drainMicrotasks } from "bun:jsc";
-import { Boundary, buildInfo, color, Formatter, key, mouse, osc, RenderState, report, Search, sgr, snapshot, Terminal, unicode } from "../src/index.ts";
+import { Boundary, buildInfo, color, Formatter, key, mouse, osc, RenderState, report, Search, sgr, snapshot, sys, Terminal, unicode } from "../src/index.ts";
 
 using terminal = new Terminal(20, 2);
 terminal.continuationMaxBytes = 100;
@@ -63,6 +63,12 @@ const [line] = state.update(terminal).rows, consumed = stop?.consumed ?? 0;
 terminal.vtWrite(output.subarray(consumed));
 terminal.paste({ mimes: ["text/html", "text/plain"], read: (mime) => mime });
 console.log(JSON.stringify({ told, consumed, answers, rest: show(terminal.continuation()), above: line!.y, compressed: terminal.compress("full"), report: show(report.encodeColorScheme("dark")) }));
+sys.setPngDecoder(sys.decodePng);
+terminal.resize(20, 2, 10, 20);
+// 2 by 2 pixels, as a PNG: red, green, blue, and white that is half clear.
+terminal.vtWrite("\x1b[H\x1b_Ga=T,f=100,i=1;iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAE0lEQVR4nGP4z8DwHwyBNAg0AABJSQl4KKDbdwAAAABJRU5ErkJggg==\x1b\\");
+const [placed] = state.update(terminal).imagePlacements;
+console.log(JSON.stringify({ at: [placed?.viewportCol, placed?.viewportRow], size: [placed?.pixelWidth, placed?.pixelHeight], rgba: [...(terminal.kittyGraphics.image(1)?.rgba() ?? [])] }));
 // Built-in objects are read-only only in a program compiled ahead of time.
 let aot = false;
 try {

@@ -126,6 +126,16 @@ export class Decoder {
     this.#set("COMPRESS_HISTORY");
   }
 
+  /**
+   * How much memory the images of each screen may take: `kittyImageStorageLimit` of the new terminal, because a snapshot does not
+   * have it. Starts at what a new terminal has. The newest images are kept. 0 leaves out all.
+   */
+  get kittyImageStorageLimit(): number { return get(this.#open(), "KITTY_IMAGE_STORAGE_LIMIT")!; }
+  set kittyImageStorageLimit(limit: number) {
+    size[0] = BigInt(checkInteger(limit, 0, Number.MAX_SAFE_INTEGER, "kittyImageStorageLimit"));
+    this.#set("KITTY_IMAGE_STORAGE_LIMIT");
+  }
+
   /** Loads everything. The terminal is yours to close. Throws if any part is damaged or missing. What follows the end is ignored. */
   decode(): Terminal {
     const handle = this.#open();
@@ -187,6 +197,13 @@ export class IncrementalDecoder {
   readonly historyRowsPrimary: number;
   /** The same for the screen of full-screen programs. `null` if there is none. */
   readonly historyRowsAlternate: number | null;
+  /** How many images there are. They can be placed and asked about at once, but their pixels come with `next()`. */
+  readonly kittyImagesPrimary: number;
+  /** The same for the other screen. `null` if there is none. */
+  readonly kittyImagesAlternate: number | null;
+  /** How many bytes of pixels are still to come at first. What `next()` says of each image adds up to this, or to less if some were dropped. */
+  readonly kittyPendingBytesPrimary: number;
+  readonly kittyPendingBytesAlternate: number | null;
   #handle: Pointer | null;
   #bytes: Uint8Array | null;
   readonly #life = {};
@@ -200,6 +217,10 @@ export class IncrementalDecoder {
     forgotten.register(this.#life, handle, this.#life);
     this.historyRowsPrimary = get(handle, "HISTORY_ROWS_PRIMARY") ?? 0;
     this.historyRowsAlternate = get(handle, "HISTORY_ROWS_ALTERNATE");
+    this.kittyImagesPrimary = get(handle, "KITTY_IMAGES_PRIMARY") ?? 0;
+    this.kittyImagesAlternate = get(handle, "KITTY_IMAGES_ALTERNATE");
+    this.kittyPendingBytesPrimary = get(handle, "KITTY_PENDING_BYTES_PRIMARY") ?? 0;
+    this.kittyPendingBytesAlternate = get(handle, "KITTY_PENDING_BYTES_ALTERNATE");
     this.#sourceOffset = get(handle, "SOURCE_OFFSET")!;
   }
 

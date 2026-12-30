@@ -1,4 +1,5 @@
 import { JSCallback, toArrayBuffer, type Pointer } from "bun:ffi";
+import { isAbsolute } from "node:path";
 import { styleNow, type Rgb, type Style } from "./cell.ts";
 import { LateAnswer, readClipboardRead, readClipboardWrite, replyToRead, replyToWrite, type ClipboardRead, type ClipboardReadReply, type ClipboardWrite } from "./clipboard.ts";
 import { check, checkFlag, checkInteger, GhosttyError } from "./error.ts";
@@ -19,6 +20,7 @@ import { packPaste, type PackedPaste, type PasteContents, type PasteOptions } fr
 import { packSize } from "./report.ts";
 import * as selecting from "./selection.ts";
 import type { Selection, SelectLineOptions, SelectWordOptions } from "./selection.ts";
+import { Graphics } from "./kitty.ts";
 import { copyBytes, encode, readBytes, readStringAt } from "./text.ts";
 import * as values from "./values.ts";
 import { checkBoundaries, writeUntil, type WriteStop } from "./write-until.ts";
@@ -119,6 +121,19 @@ function answer<T>(otherwise: T, run: (terminal: Terminal, callbacks: Callbacks)
     return otherwise;
   } finally {
     countChange(call.terminal); // The library goes on to change the terminal, so references from in here end here.
+  }
+}
+
+/**
+ * For a hook that serves the whole process: runs the user's part of it for the terminal that is at work, if one is. That one
+ * cannot be changed in there, and what is read of it ends there, as in its own callbacks.
+ */
+export function forCurrent<T>(run: (terminal: Terminal | null) => T): T {
+  const terminal = current?.terminal ?? null;
+  try {
+    return run(terminal);
+  } finally {
+    if (terminal !== null) countChange(terminal);
   }
 }
 
@@ -320,6 +335,7 @@ export class Terminal {
   #apcMaxBytes: number | null = null;
   #xtChecksumReport = false;
   #xtChecksumExtension = 0;
+  #kittyApcMaxBytes: number | null = null;
   #asker = {};
 
   static {
@@ -429,7 +445,7 @@ export class Terminal {
     });
   }
 
-  /** Changes the size. Text on the main screen is wrapped again. The pixel sizes are what a program sees when it asks. */
+  /** Changes the size. Text on the main screen is wrapped again. The pixel sizes are what a program sees when it asks, and images need them. */
   resize(cols: number, rows: number, cellWidthPx = 0, cellHeightPx = 0): void {
     const handle = this.#changeable();
     checkInteger(cols, 1, 0xffff, "cols");
@@ -700,8 +716,9 @@ export class Terminal {
    * output so far ends in the middle of. A `snapshot.Decoder` loads them, in this library or any other build of the same version.
    *
    * They leave out the callbacks, how far it is scrolled, what is selected, `continuationMaxBytes`, `clipboardWriteMaxBytes`,
-   * `resizePullScrollback`, `titleReport`, `terminfoName`, `unknownMaxBytes`, `apcMaxBytes`, `xtChecksumReport`, and
-   * `xtChecksumExtension`. Set those again. `defaultCursorStyle` and `defaultCursorBlink` do come along, but both say `null`
+   * `resizePullScrollback`, `titleReport`, `terminfoName`, `unknownMaxBytes`, `apcMaxBytes`, `xtChecksumReport`,
+   * `xtChecksumExtension`, and the settings for images. Set those again, and the limit for images on the `Decoder`.
+   * `defaultCursorStyle` and `defaultCursorBlink` do come along, but both say `null`
    * in the loaded terminal, because the library does not give them back.
    *
    * It throws a `GhosttyError` with the code `"MidSequence"` if that is not possible right now, because the output so far
@@ -913,12 +930,13 @@ export class Terminal {
     values.set(this.#changeable(), "UNKNOWN_MAX_BYTES", packed);
     this.#unknownMaxBytes = limit;
   }
-  /** How much of one APC sequence the terminal takes in, in bytes, so that a program cannot fill the memory. `null`, the start value, is the library's own limit for each kind. */
+  /** How much of one APC sequence the terminal takes in, in bytes, so that a program cannot fill the memory. `null`, the start value, is the library's own limit for each kind. Setting this sets `kittyApcMaxBytes` too. */
   get apcMaxBytes(): number | null { return this.#kept(this.#apcMaxBytes); }
   set apcMaxBytes(limit: number | null) {
     const packed = limit === null ? null : values.packLimit(limit, "apcMaxBytes");
     values.set(this.#changeable(), "APC_MAX_BYTES", packed);
     this.#apcMaxBytes = limit;
+    this.#kittyApcMaxBytes = limit; // The library sets every kind with this.
   }
   /** Whether a program gets a checksum of a part of the screen when it asks (DECRQCRA), as test programs do. `false` at first, because it can read everything on the screen that way, one cell at a time. */
   get xtChecksumReport(): boolean { return this.#kept(this.#xtChecksumReport); }
@@ -946,6 +964,59 @@ export class Terminal {
     const number = memory.compressionMode(mode);
     return memory.compress(this.#changeable(), number);
   }
+  /** The images that programs sent (the Kitty graphics protocol), for their pixels and animations. `snapshot.imagePlacements` says where to draw them. */
+  get kittyGraphics(): Graphics {
+    this.#open();
+    return new Graphics(this);
+  }
+  /**
+   * How much memory the images of each of the two screens may take, in bytes. 10,000,000 at first. Older images make room for
+   * new ones, and one that is larger than this is refused. 0 removes all of them and turns images off.
+   */
+  get kittyImageStorageLimit(): number { return values.getSize(this.#open(), "KITTY_IMAGE_STORAGE_LIMIT") ?? 0; }
+  set kittyImageStorageLimit(limit: number) {
+    const packed = values.packLimit(checkInteger(limit, 0, Number.MAX_SAFE_INTEGER, "kittyImageStorageLimit"), "kittyImageStorageLimit");
+    values.set(this.#changeable(), "KITTY_IMAGE_STORAGE_LIMIT", packed);
+  }
+  /**
+   * The longest sequence of the Kitty graphics protocol to accept, in bytes. `null`, the start value, is the library's own limit, 65 MiB.
+   * Programs send large images in many short sequences, so this is not a limit on images. Set it after `apcMaxBytes`, which changes it too.
+   */
+  get kittyApcMaxBytes(): number | null { return this.#kept(this.#kittyApcMaxBytes); }
+  set kittyApcMaxBytes(limit: number | null) {
+    const packed = limit === null ? null : values.packLimit(checkInteger(limit, 0, Number.MAX_SAFE_INTEGER, "kittyApcMaxBytes"), "kittyApcMaxBytes");
+    values.set(this.#changeable(), "APC_MAX_BYTES_KITTY", packed);
+    this.#kittyApcMaxBytes = limit;
+  }
+  /**
+   * Whether a program may name a file for the terminal to read an image from. `false` at first.
+   *
+   * **The terminal then opens any path that a program names, with your rights.** Any program can, also one on another computer,
+   * and it learns whether the file could be read. If the path is a named pipe that nothing writes to, `vtWrite` never returns.
+   * So allow it only for programs that you trust.
+   */
+  get isKittyImageFromFileAllowed(): boolean { return values.getFlag(this.#open(), "KITTY_IMAGE_MEDIUM_FILE"); }
+  set isKittyImageFromFileAllowed(allowed: boolean) { this.#setFlag("KITTY_IMAGE_MEDIUM_FILE", allowed, "isKittyImageFromFileAllowed"); }
+  /**
+   * The folder that a program may leave an image in for the terminal to read, **and then delete.** `null`, the start value,
+   * allows none. It must be a full path.
+   *
+   * **The library also takes files from `/tmp` and `/dev/shm` once this is set, whatever it is set to.** Only those with
+   * `tty-graphics-protocol` in their path, which is how programs mark them.
+   *
+   * **It also opens any other path that a program names, with your rights, before it looks at where that is.** It then refuses the
+   * file, but the program can tell from the answer whether it could be opened, and a named pipe that nothing writes to keeps
+   * `vtWrite` from ever returning. So set this only for programs that you trust.
+   */
+  get kittyImageTempFileDir(): string | null { return values.getString(this.#open(), "KITTY_IMAGE_MEDIUM_TEMP_FILE") || null; }
+  set kittyImageTempFileDir(folder: string | null) {
+    const packed = folder === null ? null : values.packString(folder, "kittyImageTempFileDir");
+    if (folder !== null && (!isAbsolute(folder) || folder.includes("\0"))) throw new GhosttyError("InvalidValue", "kittyImageTempFileDir must be a full path, or null");
+    values.set(this.#changeable(), "KITTY_IMAGE_MEDIUM_TEMP_FILE", packed);
+  }
+  /** Whether a program may name shared memory for the terminal to read an image from, **and then remove.** `false` at first. Only for programs that you trust. */
+  get isKittyImageFromSharedMemAllowed(): boolean { return values.getFlag(this.#open(), "KITTY_IMAGE_MEDIUM_SHARED_MEM"); }
+  set isKittyImageFromSharedMemAllowed(allowed: boolean) { this.#setFlag("KITTY_IMAGE_MEDIUM_SHARED_MEM", allowed, "isKittyImageFromSharedMemAllowed"); }
 
   /** Some output was lost to an internal failure, such as running out of memory. It stays true. */
   get didVtProcessingError(): boolean { return values.getFlag(this.#open(), "VT_PROCESSING_ERROR"); }
@@ -1032,7 +1103,7 @@ export class Terminal {
     return value;
   }
 
-  #setFlag(name: "TITLE_REPORT" | "XT_CHECKSUM_REPORT", on: boolean, property: string): boolean {
+  #setFlag(name: values.OptionName, on: boolean, property: string): boolean {
     const packed = values.packInt(Number(checkFlag(on, property)));
     values.set(this.#changeable(), name, packed);
     return on;

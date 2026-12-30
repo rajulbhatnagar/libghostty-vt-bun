@@ -60,6 +60,10 @@ export const SECOND = {
   ghostty_tracked_grid_ref_has_value: { args: ["ptr"], returns: "bool" }, // bool (GhosttyTrackedGridRef ref)
   ghostty_tracked_grid_ref_point: { args: ["ptr", "i32", "ptr"], returns: "i32" }, // GhosttyResult (GhosttyTrackedGridRef ref, GhosttyPointTag tag, GhosttyPointCoordinate* out_point)
   ghostty_tracked_grid_ref_snapshot: { args: ["ptr", "ptr"], returns: "i32" }, // GhosttyResult (GhosttyTrackedGridRef ref, GhosttyGridRef* out_ref)
+  ghostty_render_state_image_iterator_new: { args: ["ptr", "ptr"], returns: "i32" }, // GhosttyResult (const GhosttyAllocator* allocator, GhosttyRenderStateImageIterator* out_iterator)
+  ghostty_render_state_image_iterator_next: { args: ["ptr"], returns: "bool" }, // bool (GhosttyRenderStateImageIterator iterator)
+  ghostty_render_state_image_get: { args: ["ptr", "i32", "ptr"], returns: "i32" }, // GhosttyResult (GhosttyRenderStateImageIterator iterator, GhosttyRenderStateImageData data, void* out)
+  ghostty_render_state_image_get_multi: { args: ["ptr", "usize", "ptr", "ptr", "ptr"], returns: "i32" }, // GhosttyResult (GhosttyRenderStateImageIterator iterator, size_t count, const GhosttyRenderStateImageData* keys, void** values, size_t* out_written)
   ghostty_selection_gesture_event_new: { args: ["ptr", "ptr", "i32"], returns: "i32" }, // GhosttyResult (const GhosttyAllocator* allocator, GhosttySelectionGestureEvent* out_event, GhosttySelectionGestureEventType type)
   ghostty_selection_gesture_event_free: { args: ["ptr"], returns: "void" }, // void (GhosttySelectionGestureEvent event)
   ghostty_selection_gesture_event_set: { args: ["ptr", "i32", "ptr"], returns: "i32" }, // GhosttyResult (GhosttySelectionGestureEvent event, GhosttySelectionGestureEventOption option, const void* value)
@@ -140,6 +144,18 @@ export const SECOND = {
   ghostty_snapshot_decoder_next: { args: ["ptr"], returns: "i32" }, // GhosttyResult (GhosttySnapshotDecoder decoder)
   ghostty_snapshot_decoder_decode: { args: ["ptr", "ptr"], returns: "i32" }, // GhosttyResult (GhosttySnapshotDecoder decoder, GhosttyTerminal* terminal)
   ghostty_snapshot_decoder_get: { args: ["ptr", "i32", "ptr"], returns: "i32" }, // GhosttyResult (GhosttySnapshotDecoder decoder, GhosttySnapshotDecoderData data, void* out)
+  ghostty_kitty_graphics_get: { args: ["ptr", "i32", "ptr"], returns: "i32" }, // GhosttyResult (GhosttyKittyGraphics graphics, GhosttyKittyGraphicsData data, void* out)
+  ghostty_kitty_graphics_animation_tick: { args: ["ptr", "u64", "ptr"], returns: "i32" }, // GhosttyResult (GhosttyKittyGraphics graphics, uint64_t now_ms, uint64_t* next_ms)
+  ghostty_kitty_graphics_image: { args: ["ptr", "u32"], returns: "ptr" }, // GhosttyKittyGraphicsImage (GhosttyKittyGraphics graphics, uint32_t image_id)
+  ghostty_kitty_graphics_image_get: { args: ["ptr", "i32", "ptr"], returns: "i32" }, // GhosttyResult (GhosttyKittyGraphicsImage image, GhosttyKittyGraphicsImageData data, void* out)
+  ghostty_kitty_graphics_image_get_multi: { args: ["ptr", "usize", "ptr", "ptr", "ptr"], returns: "i32" }, // GhosttyResult (GhosttyKittyGraphicsImage image, size_t count, const GhosttyKittyGraphicsImageData* keys, void** values, size_t* out_written)
+  ghostty_kitty_graphics_placement_iterator_new: { args: ["ptr", "ptr"], returns: "i32" }, // GhosttyResult (const GhosttyAllocator* allocator, GhosttyKittyGraphicsPlacementIterator* out_iterator)
+  ghostty_kitty_graphics_placement_iterator_set: { args: ["ptr", "i32", "ptr"], returns: "i32" }, // GhosttyResult (GhosttyKittyGraphicsPlacementIterator iterator, GhosttyKittyGraphicsPlacementIteratorOption option, const void* value)
+  ghostty_kitty_graphics_placement_next: { args: ["ptr"], returns: "bool" }, // bool (GhosttyKittyGraphicsPlacementIterator iterator)
+  ghostty_kitty_graphics_placement_get: { args: ["ptr", "i32", "ptr"], returns: "i32" }, // GhosttyResult (GhosttyKittyGraphicsPlacementIterator iterator, GhosttyKittyGraphicsPlacementData data, void* out)
+  ghostty_kitty_graphics_placement_get_multi: { args: ["ptr", "usize", "ptr", "ptr", "ptr"], returns: "i32" }, // GhosttyResult (GhosttyKittyGraphicsPlacementIterator iterator, size_t count, const GhosttyKittyGraphicsPlacementData* keys, void** values, size_t* out_written)
+  ghostty_kitty_graphics_placement_rect: { args: ["ptr", "ptr", "ptr", "ptr"], returns: "i32" }, // GhosttyResult (GhosttyKittyGraphicsPlacementIterator iterator, GhosttyKittyGraphicsImage image, GhosttyTerminal terminal, GhosttySelection* out_selection)
+  ghostty_kitty_graphics_placement_render_info: { args: ["ptr", "ptr", "ptr", "ptr"], returns: "i32" }, // GhosttyResult (GhosttyKittyGraphicsPlacementIterator iterator, GhosttyKittyGraphicsImage image, GhosttyTerminal terminal, GhosttyKittyGraphicsPlacementRenderInfo* out_info)
   ghostty_color_parse_x11: { args: ["ptr", "usize", "ptr"], returns: "i32" }, // GhosttyResult (const char* name, size_t len, GhosttyColorRgb* out)
   ghostty_color_parse: { args: ["ptr", "usize", "ptr"], returns: "i32" }, // GhosttyResult (const char* value, size_t len, GhosttyColorRgb* out)
   ghostty_color_parse_palette_entry: { args: ["ptr", "usize", "ptr", "ptr"], returns: "i32" }, // GhosttyResult (const char* value, size_t len, uint8_t* out_index, GhosttyColorRgb* out_rgb)
@@ -150,6 +166,9 @@ export const SECOND = {
   ghostty_color_x11_name_count: { args: [], returns: "usize" }, // size_t ()
   ghostty_unicode_codepoint_width: { args: ["u32"], returns: "u8" }, // uint8_t (uint32_t cp)
   ghostty_unicode_grapheme_width: { args: ["ptr", "usize", "ptr"], returns: "usize" }, // size_t (const uint32_t* cps, size_t len, uint8_t* width)
+  ghostty_sys_set: { args: ["i32", "ptr"], returns: "i32" }, // GhosttyResult (GhosttySysOption option, const void* value)
+  ghostty_sys_log_stderr: { args: ["ptr", "i32", "ptr", "usize", "ptr", "usize"], returns: "void" }, // void (void* userdata, GhosttySysLogLevel level, const uint8_t* scope, size_t scope_len, const uint8_t* message, size_t message_len)
+  ghostty_alloc: { args: ["ptr", "usize"], returns: "ptr" }, // uint8_t* (const GhosttyAllocator* allocator, size_t len)
 } as const;
 
 /** The rest of them. Each takes a struct by value, which Bun cannot pass, so here that struct is a pointer, for a C helper to follow. */
@@ -166,6 +185,9 @@ export const SECOND_BY_VALUE = {
 export const CALLBACKS = {
   ClipboardReadReplyFn: { args: ["ptr", "ptr"], returns: "void" }, // void (const GhosttyClipboardRead*, const GhosttyClipboardReadReply*)
   ClipboardWriteReplyFn: { args: ["ptr", "ptr"], returns: "void" }, // void (const GhosttyClipboardWrite*, const GhosttyClipboardWriteReply*)
+  SysDecodePngFn: { args: ["ptr", "ptr", "ptr", "u64", "ptr"], returns: "bool" }, // bool (opaque*, const GhosttyAllocator*, const u8*, u64, GhosttySysImage*)
+  SysLogFn: { args: ["ptr", "i32", "ptr", "u64", "ptr", "u64"], returns: "void" }, // void (opaque*, GhosttySysLogLevel, const u8*, u64, const u8*, u64)
+  SysRandomSecureFn: { args: ["ptr", "ptr", "u64"], returns: "bool" }, // bool (opaque*, u8*, u64)
   TerminalBellFn: { args: ["ptr", "ptr"], returns: "void" }, // void (GhosttyTerminal, opaque*)
   TerminalClipboardReadFn: { args: ["ptr", "ptr", "ptr"], returns: "void" }, // void (GhosttyTerminal, opaque*, const GhosttyClipboardRead*)
   TerminalClipboardWriteFn: { args: ["ptr", "ptr", "ptr"], returns: "void" }, // void (GhosttyTerminal, opaque*, const GhosttyClipboardWrite*)
@@ -455,6 +477,18 @@ export const GridRef = {
   y: 10, // u16
 } as const;
 
+/** GhosttyImageLayer */
+export const ImageLayer = {
+  BELOW_BACKGROUND: 0,
+  BELOW_TEXT: 1,
+  ABOVE_TEXT: 2,
+} as const;
+
+/** GhosttyImageProtocol */
+export const ImageProtocol = {
+  KITTY: 0,
+} as const;
+
 /** GhosttyKey */
 export const Key = {
   UNIDENTIFIED: 0,
@@ -664,6 +698,82 @@ export const KeyEventWin32 = {
   extended: 4, // bool
   has_unicode_char: 5, // bool
   unicode_char: 6, // u16
+} as const;
+
+/** GhosttyKittyGraphicsData */
+export const KittyGraphicsData = {
+  INVALID: 0,
+  PLACEMENT_ITERATOR: 1, // out: GhosttyKittyGraphicsPlacementIterator
+  GENERATION: 2, // out: u64
+} as const;
+
+/** GhosttyKittyGraphicsImageData */
+export const KittyGraphicsImageData = {
+  INVALID: 0,
+  ID: 1, // out: u32
+  NUMBER: 2, // out: u32
+  WIDTH: 3, // out: u32
+  HEIGHT: 4, // out: u32
+  FORMAT: 5, // out: GhosttyKittyImageFormat
+  COMPRESSION: 6, // out: GhosttyKittyImageCompression
+  PIXELS: 7, // out: GhosttyString
+  EXPECTED_LEN: 8, // out: u64
+  GENERATION: 9, // out: u64
+} as const;
+
+/** GhosttyKittyGraphicsPlacementData */
+export const KittyGraphicsPlacementData = {
+  INVALID: 0,
+  IMAGE_ID: 1, // out: u32
+  PLACEMENT_ID: 2, // out: u32
+  IS_VIRTUAL: 3, // out: bool
+  X_OFFSET: 4, // out: u32
+  Y_OFFSET: 5, // out: u32
+  SOURCE_X: 6, // out: u32
+  SOURCE_Y: 7, // out: u32
+  SOURCE_WIDTH: 8, // out: u32
+  SOURCE_HEIGHT: 9, // out: u32
+  COLUMNS: 10, // out: u32
+  ROWS: 11, // out: u32
+  Z: 12, // out: i32
+} as const;
+
+/** GhosttyKittyGraphicsPlacementIteratorOption */
+export const KittyGraphicsPlacementIteratorOption = {
+  INVALID: 0,
+  LAYER: 1, // in: u32
+} as const;
+
+/** GhosttyKittyGraphicsPlacementRenderInfo, a struct: its size, then where each field starts, in bytes. */
+export const KittyGraphicsPlacementRenderInfo = {
+  SIZE: 56,
+  size: 0, // u64
+  pixel_width: 8, // u32
+  pixel_height: 12, // u32
+  grid_cols: 16, // u32
+  grid_rows: 20, // u32
+  viewport_col: 24, // i32
+  viewport_row: 28, // i32
+  viewport_visible: 32, // bool
+  source_x: 36, // u32
+  source_y: 40, // u32
+  source_width: 44, // u32
+  source_height: 48, // u32
+} as const;
+
+/** GhosttyKittyImageCompression */
+export const KittyImageCompression = {
+  NONE: 0,
+  ZLIB_DEFLATE: 1,
+} as const;
+
+/** GhosttyKittyImageFormat */
+export const KittyImageFormat = {
+  RGB: 0,
+  RGBA: 1,
+  PNG: 2,
+  GRAY_ALPHA: 3,
+  GRAY: 4,
 } as const;
 
 /** GhosttyMimeReader, a struct: its size, then where each field starts, in bytes. */
@@ -985,6 +1095,37 @@ export const RenderStateDirty = {
   FALSE: 0,
   PARTIAL: 1,
   FULL: 2,
+} as const;
+
+/** GhosttyRenderStateImageData */
+export const RenderStateImageData = {
+  INVALID: 0,
+  PROTOCOL: 1, // out: GhosttyImageProtocol
+  IMAGE_ID: 2, // out: u32
+  IMAGE_GENERATION: 3, // out: u64
+  LAYER: 4, // out: GhosttyImageLayer
+  Z: 5, // out: i32
+  VIEWPORT_COL: 6, // out: i32
+  VIEWPORT_ROW: 7, // out: i32
+  GRID_COLS: 8, // out: u32
+  GRID_ROWS: 9, // out: u32
+  CELL_OFFSET_X: 10, // out: u32
+  CELL_OFFSET_Y: 11, // out: u32
+  PIXEL_WIDTH: 12, // out: u32
+  PIXEL_HEIGHT: 13, // out: u32
+  SOURCE_X: 14, // out: u32
+  SOURCE_Y: 15, // out: u32
+  SOURCE_WIDTH: 16, // out: u32
+  SOURCE_HEIGHT: 17, // out: u32
+  KITTY_PLACEMENT_ID: 18, // out: u32
+  KITTY_KIND: 19, // out: GhosttyRenderStateKittyPlacementKind
+} as const;
+
+/** GhosttyRenderStateKittyPlacementKind */
+export const RenderStateKittyPlacementKind = {
+  VIRTUAL: 0,
+  RELATIVE: 1,
+  FIXED: 2,
 } as const;
 
 /** GhosttyRenderStateOption */
@@ -1406,6 +1547,32 @@ export const SurfacePosition = {
   SIZE: 16,
   x: 0, // f64
   y: 8, // f64
+} as const;
+
+/** GhosttySysImage, a struct: its size, then where each field starts, in bytes. */
+export const SysImage = {
+  SIZE: 24,
+  width: 0, // u32
+  height: 4, // u32
+  data: 8, // u8*
+  data_len: 16, // u64
+} as const;
+
+/** GhosttySysLogLevel */
+export const SysLogLevel = {
+  ERROR: 0,
+  WARNING: 1,
+  INFO: 2,
+  DEBUG: 3,
+} as const;
+
+/** GhosttySysOption */
+export const SysOption = {
+  INVALID: 0,
+  USERDATA: 1, // in: opaque
+  DECODE_PNG: 2, // in: GhosttySysDecodePngFn
+  LOG: 3, // in: GhosttySysLogFn
+  RANDOM_SECURE: 4, // in: GhosttySysRandomSecureFn
 } as const;
 
 /** GhosttyTerminalBoundary */
