@@ -248,7 +248,7 @@ A frame at 60 Hz is 16,700 us. The slowest case found was a screen full of famil
 - **Dropped: xterm.js (step 3).** It is another engine, so a difference would say something about Ghostty's engine, not about these bindings. The WebAssembly file finds every bindings bug it could.
 - **Memory and misuse:** thousands of terminals with callbacks, closed and forgotten. Each mistake in section 5 runs in its own process and must throw, not crash.
 
-GitHub runners cover all of it: `ubuntu-24.04`, `ubuntu-24.04-arm`, `macos-15`, `macos-15-intel`, `windows-2025`, `windows-11-arm`, with Alpine containers for musl. These are standard runners, free for a public repository. [The workflow](../.github/workflows/test.yml) builds every file on Linux, then runs the same tests on each platform. It has read-only permissions, no secrets, and every action pinned to a commit (step 4). It also makes the packages and installs them on each platform, on Linux in a container that has nothing else and no network (step 5).
+GitHub runners cover all of it: `ubuntu-24.04`, `ubuntu-24.04-arm`, `macos-26`, `macos-15-intel`, `windows-2025`, `windows-11-arm`, with Alpine containers for musl. These are standard runners, free for a public repository. [The workflow](../.github/workflows/test.yml) builds every file on Linux, then runs the same tests on each platform. It has read-only permissions, no secrets, and every action pinned to a commit (step 4). It also makes the packages and installs them on each platform, on Linux in a container that has nothing else and no network (step 5).
 
 ## 9. Packaging and versions
 
