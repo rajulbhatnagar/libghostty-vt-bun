@@ -266,7 +266,7 @@ function frame() {
 - **What changed:** `snapshot.dirty` does not count images. `snapshot.imagePlacementsGeneration` is another number whenever `imagePlacements` is another list, so you can keep what you made from it. `imageGeneration` is another number whenever the pixels are, and no two images share one, also of different terminals. So one map can serve them all. Remove the textures that no list uses any more.
 - **`rgba()` and `data()` return a copy that is yours.** They throw a `GhosttyError` with the code `"Stale"` if the image was replaced or removed since you got it. Ask for it again then.
 - **Do not draw the character U+10EEEE.** It stands for a piece of an image, which is in the list.
-- **Memory:** `kittyImageStorageLimit` holds for each of a terminal's two screens. It starts at 10 MB, enough for one photo of 1920x1080 and not for two. A program can also send packed data that takes up to 400 MB for a moment, whatever the limit.
+- **Memory:** `kittyImageStorageLimit` holds for each of a terminal's two screens. It starts at 10 MB, enough for one photo of 1920x1080 and not for two. A program can also send packed data that takes up to 400 MB for a moment, whatever the limit. macOS 26 on Apple silicon can go on counting such memory as used until it needs the room.
 - **Images from files are off,** and any program can ask for them, also one on another computer. Read what `isKittyImageFromFileAllowed`, `kittyImageTempFileDir`, and `isKittyImageFromSharedMemAllowed` say before you turn them on.
 - **The PNG decoder and `sys.setLogger()` serve all terminals of a thread.** A `Worker` sets its own. A broken image never makes `vtWrite` throw: the logger gets the reason.
 

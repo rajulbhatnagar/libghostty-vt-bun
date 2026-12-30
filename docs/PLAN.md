@@ -266,7 +266,7 @@ for (const placement of snapshot.imagePlacements) {
 - The logger gets its messages after the call, because the library can write one during any call, also where nothing may call it again. At most 1,000 wait, because a program can cause any number.
 
 **Gaps in the library (step 12):**
-- Packed pixels (`o=z`) are unpacked whole, up to 400 MB, before their size is checked. That memory is free again at once.
+- Packed pixels (`o=z`) are unpacked whole, up to 400 MB, before their size is checked. That memory is freed at once. macOS 26 on arm64 still counts it: its `malloc` keeps the last 64 freed blocks of more than 2 MB until the system needs the room. So the test of this frees 100 empty ones before it measures.
 - Once a folder for temporary files is set, those in `/tmp` and `/dev/shm` are taken as well, if `tty-graphics-protocol` is in their path.
 - A path that a program names is opened before anything is checked, also one outside the folder for temporary files. So the program learns whether it could be opened, and a named pipe without a writer blocks `vtWrite` for good. The comments on the settings warn of it.
 - There is no limit on the number of placements.

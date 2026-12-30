@@ -626,6 +626,16 @@ const cases: Record<string, () => string> = {
 
 const megabytes = () => Math.round(process.memoryUsage.rss() / 1024 / 1024);
 
+/**
+ * Makes sure that freed memory does not count as used any more. macOS 26 on arm64 keeps the last 64 blocks of more than 2 MB that were
+ * freed, and counts them until it needs the room. So this frees more than that, which nobody wrote to. What was never freed still counts.
+ */
+function forgetFreedBlocks(): void {
+  const raw = dlopen(library, { ghostty_alloc: { args: ["ptr", "usize"], returns: "ptr" }, ghostty_free: { args: ["ptr", "ptr", "usize"], returns: "void" } }).symbols;
+  const size = 3 * 1024 * 1024, blocks = Array.from({ length: 100 }, () => raw.ghostty_alloc(null, size));
+  for (const block of blocks) raw.ghostty_free(null, block, size);
+}
+
 const settle = async () => { for (let i = 0; i < 5; i++) { Bun.gc(true); await Bun.sleep(5); } };
 
 /** Counts the calls to one of the library's free functions from here on. */
@@ -918,6 +928,7 @@ const imageCases: Record<string, () => string | Promise<string>> = {
     for (let id = 1; id < 300; id++) send(`a=T,f=32,s=400,v=400,i=${id}`, small);
     const kept = Array.from({ length: 300 }, (_, id) => terminal.kittyGraphics.image(id)).filter((one) => one !== null);
     Bun.gc(true);
+    forgetFreedBlocks();
     return `${kept.length} kept, ${megabytes() - before < 120 ? "little memory" : `${megabytes() - before} MB`}`;
   },
   "messages on stderr": () => {
