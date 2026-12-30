@@ -24,7 +24,10 @@ function get(terminal: Pointer, name: DataName): boolean {
   return true;
 }
 
+/** Whether it is set. For values that fit the scratch space. */
+export const hasValue = (terminal: Pointer, name: DataName): boolean => get(terminal, name);
 export const getFlag = (terminal: Pointer, name: DataName): boolean => get(terminal, name) && bytes[0] !== 0;
+export const getU8 = (terminal: Pointer, name: DataName): number => (get(terminal, name) ? bytes[0]! : 0);
 export const getU16 = (terminal: Pointer, name: DataName): number => (get(terminal, name) ? shorts[0]! : 0);
 export const getU32 = (terminal: Pointer, name: DataName): number => (get(terminal, name) ? ints[0]! : 0);
 export const getSize = (terminal: Pointer, name: DataName): number | null => (get(terminal, name) ? Number(longs[0]) : null);
@@ -66,6 +69,13 @@ export function set(terminal: Pointer, name: OptionName, value: NodeJS.TypedArra
 export function packString(value: string, name: string): BigUint64Array {
   if (typeof value !== "string") throw new GhosttyError("InvalidValue", `${name} must be a string`);
   return nativeString(value);
+}
+
+/** An int, or a bool, which takes the first byte. */
+export function packInt(value: number): Uint32Array {
+  const packed = new Uint32Array(new ArrayBuffer(4));
+  packed[0] = value;
+  return packed;
 }
 
 /** `null` is no limit. */

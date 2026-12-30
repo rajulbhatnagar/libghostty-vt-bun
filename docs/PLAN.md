@@ -27,7 +27,7 @@ It does not change the public interface, but it settles it: nothing that reads a
 
 **Before publishing:** ask about the name (section 10). The licence is settled: MIT.
 
-**Done so far:** steps 1 to 4. All tests pass on all eight platforms. What building them changed in this plan is marked with the step, such as "step 1", below.
+**Done so far:** steps 1 to 4 and step 7. What building them changed in this plan is marked with the step, such as "step 1", below.
 
 ## Choices for the owner
 
@@ -48,7 +48,7 @@ It does not change the public interface, but it settles it: nothing that reads a
 - **A server that remembers the screen,** to send after a reconnect instead of old bytes.
 - **A Bun terminal interface** that shows another program in a pane.
 
-The first two come first. The third also needs keys and selection. **Out of scope:** drawing, fonts, starting programs (Bun does that), browsers, Node.
+The first two come first. The third also needs keys and selection, which step 7 added. **Out of scope:** drawing, fonts, starting programs (Bun does that), browsers, Node.
 
 **A limit for the second use:** while a full-screen program runs, the export holds only that program's screen. The shell screen behind it is missing after the program quits.
 
@@ -81,7 +81,7 @@ A script, `scripts/generate.ts`, reads the C headers for functions, and the libr
 - **Modes and flags:** the description does not have the terminal modes, or flags such as the key modifiers. They are `#define`s, and come from the headers (step 2).
 - **Cell bits:** read when the library loads, because the library does not promise they stay put.
 - **64-bit numbers and strings:** sizes become ordinary numbers after a range check, opaque ids stay `BigInt`, strings are copied at once.
-- **Structs passed by value:** Bun cannot do this. A C helper of 2 KB does, for 2 functions at first and 8 in all. It is given the address of the library's function, so it is not tied to one build of the library (step 3).
+- **Structs passed by value:** Bun cannot do this. A C helper does (4 KB on Linux), for 9 functions: the 8 that need it, and `terminal_paste`, which reads the text through a callback that is handed structs (step 7). It is given the address of the library's function, so it is not tied to one build of the library (step 3).
 - **New library version:** `bun run compare 1.0.2 1.1.0` reads the difference. Additions pass, anything removed or changed fails. That one adds 2 functions, 1 struct, 3 keys and 1 mode. Two things are not failures (step 2): cell bits that move, because they are read at load, and a struct that starts with its own size and grows, because the library writes no more than the size it is given.
 - **At load:** refuse another major version or an older minor one.
 
@@ -124,6 +124,9 @@ formatter.format();
 | `Result` values | Exceptions with the same error names | Normal in JavaScript |
 | Freed when it goes out of scope | `using` or `close()`, with a finalizer as backstop | JavaScript has no such rule |
 | A panic in a callback ends the process | The error is thrown again when the outer call returns | Bun allows it |
+| Key and mouse events are objects to create and reuse | Plain objects. One native event of each kind is filled in for every use (step 7) | Nothing to close, and the event cannot point to text that is gone |
+| A search takes the terminal in every call | It is bound to one terminal, and throws when that changed since the last `feed()` or `run()`. `selectNext()` reads it again by itself (step 7) | Matches are stale references too |
+| `Terminal::paste` takes several kinds of data, a source, and a place | Text only (step 7) | A program can ask for the other kinds only through the clipboard callbacks, which are not bound |
 | Custom allocators | Left out | Risk without gain |
 
 **Added:** `terminal.text()` for the visible screen and `terminal.vt()` for the one the program draws on, because a formatter includes all history by default. `row.data` gives the raw numbers for fast drawing.
@@ -134,7 +137,14 @@ formatter.format();
 - It always writes the modes that `setDefaultMode` touched, and wrapping. The library writes only those that differ from this terminal's own defaults, which the other one may not share.
 - It cannot restore the history, the other screen, the title, or the cursor's shape. Joined emoji can come apart if the program changed how they join after printing them.
 
-**What `reset()` does beyond the library's (step 3):** it ends a sequence cut off in the middle, which would swallow the next output, and drops the default colours that the program chose.
+**What `reset()` does beyond the library's (step 3):** it ends a sequence cut off in the middle, which would swallow the next output, and drops the default colours that the program chose, and the mouse pointer it asked for (step 7).
+
+**What pasting and the encoders do beyond the library's (step 7):**
+- `terminal.paste()` refuses what could run a command, as the library does, and there is no way to change that but for one call.
+- The library drops two settings of the key encoder whenever it takes over a terminal's modes: Option as Alt, and Windows key records. A terminal cannot say either, so they are set again.
+- Built for a Mac, the library sends what Option and a letter type, not Alt and the letter, unless told to. It sends nothing for Command with a letter. Programs that use the Kitty keyboard protocol get both keys all the same. The bindings leave that as it is, and the README says so.
+- Control characters in a key's text throw. The library wants the key and its modifiers instead, and would send wrong bytes.
+- Mouse positions and sizes over 32,767 pixels throw. The library turns them into 16-bit cell numbers without a check.
 
 **Kept, with a trap:** history has a line limit and a byte limit, and the smaller one wins. Raise both. The byte limit starts at 10,000, a few hundred rows. The line limit is rough: the library drops whole blocks, so a limit of 100 kept anywhere from 1 to 573 rows (step 3).
 
@@ -143,6 +153,14 @@ formatter.format();
 - Its render state takes the text and background colours only when both are set, and keeps them after they are gone. So those two are read from the terminal.
 - Its export puts the cursor on the wrong row when origin mode is on and the cursor is outside the scrolling region: about 12 of 9,500 made-up screens. Not worked around.
 
+**Gaps in the library (step 7):**
+- A search selects the next match after reading only part of what changed, though its documentation says it catches up. It could go to a match whose memory is gone. So these bindings feed it first.
+- One step of a search (`tick`) looks at a place in the terminal, though its documentation says it never does. After a change that place may be gone, so `tick()` asks for a `feed()` instead.
+- With a piece of history still to look through, a search keeps matches whose memory the terminal has given to other lines since. So after a change, `feed()` finishes that piece and reads the next one.
+- While scrolled up, a search keeps the matches on screen for as long as the same memory is there, though a program can have changed it before its lines became history. So `viewportMatches()` looks with a new search then. That took 1.3 ms for a screen with 3,000 matches near it, against 0.02 ms at the bottom with 336.
+- A search drops matches that left the history one by one. When most of the history goes at once, because its limit was cut, the next `feed()` takes 2 s for 20,000 matches and 10 s for 50,000. Clearing, resetting, and resizing are quick. Not worked around.
+- A tracked reference can lead to the screen that is not in use, where selecting would go wrong. Those references are marked, and selecting with one throws.
+
 | Risk | What stops it |
 |---|---|
 | Use after free, double free | Pointers are private and cleared on close. Later calls throw, a second close does nothing |
@@ -150,6 +168,8 @@ formatter.format();
 | A callback changes the array being written | Input is copied first. Without this the library read freed memory, or crashed. No measurable cost |
 | Small arrays that move | Only fixed `ArrayBuffer`s are passed |
 | Closing, writing or resizing inside a callback | One guard makes every changing method throw |
+| Selections, matches, and the selection of a `Formatter` after a change | They count changes as references do, and throw (step 7) |
+| A search, gesture, or tracked reference used in the terminal's own callback, closed after its terminal, or forgotten | The same guard throws. Each can be closed or collected before or after the terminal (step 7) |
 | Forgotten terminal with callbacks | One native callback serves every terminal, and finds the right one from the call in progress. So nothing holds a terminal, not even weakly (step 1). Written the obvious way, 0 of 300 were freed, against 300 of 300 |
 
 **Cannot be made safe:** a bug in the bindings or the library, or a wrong file loaded by hand. Bun also calls its FFI experimental.
@@ -183,6 +203,22 @@ formatter.format();
 | `vt()` | 51 to 54 us | 64 to 66 us |
 | A `Formatter` over 10,000 lines of history | 3.2 ms | 3.3 ms |
 
+**What step 7 added:**
+
+| | JIT | AOT |
+|---|---:|---:|
+| `update()`, every row changed, none selected | 48 us | 110 us |
+| The same with every row selected | 51 us | 113 us |
+| One key, with the terminal's modes | 0.5 us | 0.8 us |
+| One mouse move | 0.2 us | 0.4 us |
+| `selectWord()`, then its `text()` | 1.2 us | 1.6 us |
+| `selectAll()` on a full screen, then its `text()` | 15 us | 15 us |
+| Search 10,000 lines of history, no match | 19 ms | 19 ms |
+| The same with 80,000 matches | 31 ms | 30 ms |
+| `selectNext()` among those | 2.0 ms | 1.9 ms |
+
+Loading the library takes 2.9 ms where it took 2.6 ms, because it now looks up more functions.
+
 Step 1 is slower than the throwaway version because it does more: each row gets its own memory so that it never changes, bit positions come from the library, and coloured blanks and underline colours are read too. With those taken out, it was as fast.
 
 A frame at 60 Hz is 16,700 us. The slowest case found was a screen full of family emoji, 1,000 to 1,400 us under AOT. A frame reader in our own C could replace the inside of `update()` later without changing the interface. Numbers are in [trial.md](trial.md).
@@ -206,7 +242,8 @@ A frame at 60 Hz is 16,700 us. The slowest case found was a screen full of famil
 
 - **Both ways:** every test under `bun test` and `bun test --aot`, plus one real compiled program per platform, because `bun test --aot` does not cover embedded files.
 - **Layout:** the generated file against what the loaded library reports.
-- **Same engine, other route:** the same bytes through the official WebAssembly file, for recordings of a shell, `less`, `vim`, and `tmux`, and for made-up output. A different cell is a bindings bug (step 3).
+- **Same engine, other route:** the same bytes through the official WebAssembly file, for recordings of a shell, `less`, `vim`, and `tmux`, and for made-up output. A different cell is a bindings bug (step 3). Keys, mouse, paste, selections, and matches are compared in the same way (step 7). On a Mac the keys with Option or Command are left out, because the library itself differs there.
+- **A real program:** one test drives `vim` through a terminal process with nothing but this package, and checks the screen after each step (step 7). Not on Windows, whose console draws the screen again in its own way.
 - **Round trip:** replay `vt()` into a second terminal and compare.
 - **Dropped: xterm.js (step 3).** It is another engine, so a difference would say something about Ghostty's engine, not about these bindings. The WebAssembly file finds every bindings bug it could.
 - **Memory and misuse:** thousands of terminals with callbacks, closed and forgotten. Each mistake in section 5 runs in its own process and must throw, not crash.
@@ -235,6 +272,6 @@ Sizes are rough lines with tests, not counting generated code.
 | 4 | **Done.** Other platforms, Mac arm64 first | Same tests on all eight, and a compiled program runs on each | 700 planned, 500 as built |
 | 5 | Automation and packaging, nothing published | The package installs and works on a clean machine | 300 |
 | 6 | Settle section 10, then publish 0.1.0 | The library's notices ship with its files, name question asked, and the owner publishes | - |
-| 7 | Keys, mouse, paste, selection, search | A test drives `vim` using only this package | 900 |
+| 7 | **Done, before 5 and 6.** Keys, mouse, paste, selection, search | A test drives `vim` using only this package. Every encoder matches WebAssembly. Stale selections throw | 900 planned, 3,000 as built |
 
 Stop after step 1 if the interface feels wrong.

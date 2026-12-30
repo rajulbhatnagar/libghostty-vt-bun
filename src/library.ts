@@ -1,17 +1,26 @@
 import { dlopen, type Pointer } from "bun:ffi";
 import { resolve } from "node:path";
 import { GhosttyError } from "./error.ts";
-import { FIRST, FIRST_BY_VALUE, MAJOR, MINOR } from "./generated.ts";
+import { FIRST, FIRST_BY_VALUE, MAJOR, MINOR, SECOND, SECOND_BY_VALUE } from "./generated.ts";
 import { parseLayout } from "./layout.ts";
 import { nativeFile, nativeFiles } from "./platform.ts";
 
 // Looked up alone, before anything an older library might lack.
 const ABOUT = { ghostty_version: FIRST.ghostty_version, ghostty_type_json: FIRST.ghostty_type_json } as const;
 
+const BY_VALUE = { ...FIRST_BY_VALUE, ...SECOND_BY_VALUE, ghostty_terminal_paste: SECOND.ghostty_terminal_paste } as const;
+
 /** The functions of `native/helper.c`. Each takes the address of the library's function, then its arguments, with structs as pointers. */
 const HELPER = {
-  helper_terminal_scroll_viewport: { args: ["ptr", ...FIRST_BY_VALUE.ghostty_terminal_scroll_viewport.args], returns: FIRST_BY_VALUE.ghostty_terminal_scroll_viewport.returns },
-  helper_terminal_grid_ref: { args: ["ptr", ...FIRST_BY_VALUE.ghostty_terminal_grid_ref.args], returns: FIRST_BY_VALUE.ghostty_terminal_grid_ref.returns },
+  helper_terminal_scroll_viewport: { args: ["ptr", ...BY_VALUE.ghostty_terminal_scroll_viewport.args], returns: "i32" },
+  helper_terminal_grid_ref: { args: ["ptr", ...BY_VALUE.ghostty_terminal_grid_ref.args], returns: "i32" },
+  helper_terminal_grid_ref_track: { args: ["ptr", ...BY_VALUE.ghostty_terminal_grid_ref_track.args], returns: "i32" },
+  helper_tracked_grid_ref_set: { args: ["ptr", ...BY_VALUE.ghostty_tracked_grid_ref_set.args], returns: "i32" },
+  helper_terminal_selection_contains: { args: ["ptr", ...BY_VALUE.ghostty_terminal_selection_contains.args], returns: "i32" },
+  helper_key_event_set_utf8: { args: ["ptr", ...BY_VALUE.ghostty_key_event_set_utf8.args], returns: "i32" },
+  helper_key_event_set_win32: { args: ["ptr", ...BY_VALUE.ghostty_key_event_set_win32.args], returns: "i32" },
+  helper_mouse_event_set_position: { args: ["ptr", ...BY_VALUE.ghostty_mouse_event_set_position.args], returns: "i32" },
+  helper_terminal_paste: { args: ["ptr", "ptr", "ptr", "bool", "ptr"], returns: "i32" }, // Takes the text itself, not a GhosttyPaste.
 } as const;
 
 function openHelper(path: string) {
@@ -36,10 +45,13 @@ function open(path: string, helperPath: string) {
   }
   const layout = parseLayout(String(about.ghostty_type_json()));
   const helper = openHelper(helperPath);
-  const symbols = dlopen(path, FIRST).symbols;
+  const symbols = dlopen(path, { ...FIRST, ...SECOND }).symbols;
   // Only for their addresses. Bun cannot call these, so nothing else sees them.
-  const byValue = dlopen(path, FIRST_BY_VALUE).symbols;
-  const scrollViewport = address(byValue.ghostty_terminal_scroll_viewport), gridRef = address(byValue.ghostty_terminal_grid_ref);
+  const byValue = dlopen(path, BY_VALUE).symbols;
+  const at = (name: keyof typeof BY_VALUE): Pointer => address(byValue[name]);
+  const scrollViewport = at("ghostty_terminal_scroll_viewport"), gridRef = at("ghostty_terminal_grid_ref"), trackGridRef = at("ghostty_terminal_grid_ref_track");
+  const setTracked = at("ghostty_tracked_grid_ref_set"), contains = at("ghostty_terminal_selection_contains"), paste = at("ghostty_terminal_paste");
+  const setUtf8 = at("ghostty_key_event_set_utf8"), setWin32 = at("ghostty_key_event_set_win32"), setPosition = at("ghostty_mouse_event_set_position");
   return {
     path,
     helperPath,
@@ -49,6 +61,19 @@ function open(path: string, helperPath: string) {
     scrollViewport: (terminal: Pointer, behavior: BigUint64Array): number => helper.helper_terminal_scroll_viewport(scrollViewport, terminal, behavior),
     /** `point` is a GhosttyPoint. The GhosttyGridRef is written to `out`. */
     gridRef: (terminal: Pointer, point: Uint32Array, out: Uint8Array): number => helper.helper_terminal_grid_ref(gridRef, terminal, point, out),
+    /** The handle of the new GhosttyTrackedGridRef is written to `out`. */
+    trackGridRef: (terminal: Pointer, point: Uint32Array, out: BigUint64Array): number => helper.helper_terminal_grid_ref_track(trackGridRef, terminal, point, out),
+    setTrackedGridRef: (ref: Pointer, terminal: Pointer, point: Uint32Array): number => helper.helper_tracked_grid_ref_set(setTracked, ref, terminal, point),
+    /** `selection` is a GhosttySelection. A bool is written to `out`. */
+    selectionContains: (terminal: Pointer, selection: Uint8Array, point: Uint32Array, out: Uint32Array): number => helper.helper_terminal_selection_contains(contains, terminal, selection, point, out),
+    /** `text` is a GhosttyString. The event keeps its address. */
+    setKeyText: (event: Pointer, text: BigUint64Array): number => helper.helper_key_event_set_utf8(setUtf8, event, text),
+    /** `win32` is a GhosttyKeyEventWin32. */
+    setKeyWin32: (event: Pointer, win32: Uint8Array): number => helper.helper_key_event_set_win32(setWin32, event, win32),
+    /** `position` is a GhosttyMousePosition. */
+    setMousePosition: (event: Pointer, position: Float32Array): number => helper.helper_mouse_event_set_position(setPosition, event, position),
+    /** `text` is a GhosttyString. Whether there was anything to paste is written to `out`. */
+    paste: (terminal: Pointer, text: BigUint64Array, allowUnsafe: boolean, out: Uint32Array): number => helper.helper_terminal_paste(paste, terminal, text, allowUnsafe, out),
   };
 }
 

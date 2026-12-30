@@ -7,13 +7,14 @@ export type ErrorCode =
   | "OutOfSpace"
   | "IoError"
   | "LimitExceeded"
+  /** Also what `terminal.paste()` throws for text that could run a command. */
   | "Rejected"
   | "Unsupported"
   /** The object was closed. */
   | "Closed"
-  /** The terminal was changed from inside its own callback. */
+  /** The terminal was changed from inside its own callback, or something that follows it was. */
   | "InCallback"
-  /** A `GridRef` was used after its terminal changed. */
+  /** A `GridRef` or `Selection` was used after its terminal changed, or the matches of a `Search` were. */
   | "Stale"
   /** The native library is missing, or is not one these bindings can use. */
   | "Library";
@@ -44,6 +45,11 @@ function failure(result: number, what: string): GhosttyError {
     case Result.REJECTED: return new GhosttyError("Rejected", `${what}: rejected`);
     default: return new GhosttyError("Unsupported", `${what}: not supported by this library (${result})`);
   }
+}
+
+export function checkFlag(value: boolean, name: string): boolean {
+  if (typeof value !== "boolean") throw new GhosttyError("InvalidValue", `${name} must be true or false, not ${String(value)}`);
+  return value;
 }
 
 /** Throws unless `value` is a whole number from `min` to `max`. Returns it, for use in place. */

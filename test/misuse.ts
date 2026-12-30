@@ -1,7 +1,7 @@
 // Every mistake runs in a process of its own, because the failure to look for is the process ending.
 // Usage: misuse.ts <library> <helper> <case>. Prints what the case came to.
 import { dlopen, ptr, type Pointer } from "bun:ffi";
-import { Formatter, GhosttyError, loadLibrary, Mode, RenderState, Terminal, type GridRef, type Point, type Rgb, type ScrollViewport } from "../src/index.ts";
+import { focus, Formatter, GhosttyError, key, loadLibrary, Mode, mouse, paste, RenderState, Search, SelectionGesture, Terminal, type GridRef, type Point, type Rgb, type ScrollViewport, type Selection } from "../src/index.ts";
 import { native, type Library } from "../src/library.ts";
 
 const [library, helper, name] = process.argv.slice(-3) as [string, string, string];
@@ -55,15 +55,24 @@ const changes = (terminal: Terminal): (() => unknown)[] => [
   () => terminal.setMode(Mode.INSERT, true), () => terminal.setDefaultMode(Mode.INSERT, true),
   () => { terminal.title = "x"; }, () => { terminal.scrollbackMaxBytes = 1; }, () => { terminal.scrollbackMaxLines = 1; },
   () => { terminal.defaultFgColor = COLOR; }, () => { terminal.pwd = "x"; },
+  () => terminal.onPwdChanged(null), () => terminal.onColorScheme(null), () => terminal.onDeviceAttributes(null), () => terminal.onRenderHold(null), () => terminal.onReset(null),
+  () => terminal.paste("x"), () => { terminal.selection = null; }, () => { terminal.defaultCursorStyle = "bar"; }, () => { terminal.defaultCursorBlink = true; },
+  // These do not change it, but they work on its insides.
+  () => terminal.trackGridRef(ACTIVE), () => new Search(terminal), () => new SelectionGesture(terminal),
 ];
 
 const PROPERTIES = [
   "cols", "rows", "widthPx", "heightPx", "cursorX", "cursorY", "isCursorVisible", "isCursorPendingWrap", "isCursorAtPrompt", "activeScreen",
   "isMouseTracking", "title", "pwd", "totalRows", "scrollbackRows", "scrollbackMaxBytes", "scrollbackMaxLines", "scrollbar", "viewportActive",
-  "isVtGround", "didVtProcessingError", "fgColor", "colorPalette",
+  "isVtGround", "didVtProcessingError", "fgColor", "colorPalette", "selection", "mouseShape", "kittyKeyboardFlags", "defaultCursorStyle", "defaultCursorBlink",
 ] as const satisfies readonly (keyof Terminal)[];
 
 const parts = (ref: GridRef): (() => unknown)[] => [() => ref.cell, () => ref.row, () => ref.style, () => ref.text, () => ref.hyperlinkUri];
+
+const uses = (selection: Selection): (() => unknown)[] => [
+  () => selection.text(), () => selection.start, () => selection.end, () => selection.rectangle, () => selection.adjust("left"), () => selection.contains(ACTIVE),
+  () => selection.equals(selection), () => selection.order(), () => selection.toOrdered("forward"),
+];
 
 const cases: Record<string, () => string> = {
   "everything after close": () => {
@@ -71,7 +80,8 @@ const cases: Record<string, () => string> = {
     terminal.close();
     return [
       ...changes(terminal), ...PROPERTIES.map((name) => () => terminal[name]),
-      () => terminal.text(), () => terminal.vt(), () => terminal.gridRef(ACTIVE), () => new Formatter(terminal),
+      () => terminal.text(), () => terminal.vt(), () => terminal.gridRef(ACTIVE), () => new Formatter(terminal), () => terminal.selectAll(),
+      () => new key.Encoder().setOptionsFromTerminal(terminal), () => new mouse.Encoder().setOptionsFromTerminal(terminal),
     ].map(attempt).join();
   },
   "changes in every callback": () => {
@@ -81,8 +91,150 @@ const cases: Record<string, () => string> = {
     terminal.onTitleChanged(tryAll);
     terminal.onPtyWrite(tryAll);
     terminal.onSize((from) => { tryAll(from); return null; });
-    terminal.vtWrite("\x07\x1b]2;x\x07\x1b[6n\x1b[18t");
-    return results.join();
+    terminal.onPwdChanged(tryAll);
+    terminal.onColorScheme((from) => { tryAll(from); return null; });
+    terminal.onDeviceAttributes((from) => { tryAll(from); return null; });
+    terminal.onRenderHold(tryAll);
+    terminal.onReset(tryAll);
+    terminal.vtWrite("\x07\x1b]2;x\x07\x1b[6n\x1b[18t\x1b]7;x\x07\x1b[?996n\x1b[?2026h\x1bc"); // The reset ends the hold that began just before.
+    const cut = results.length;
+    terminal.onPtyWrite(null);
+    terminal.vtWrite("\x1b[c");
+    return `${cut} and ${results.length - cut}: ${[...new Set(results)].join()}`;
+  },
+  "what follows a terminal, in its callbacks": () => {
+    const terminal = open("text"), results: string[] = [];
+    const tracked = terminal.trackGridRef(ACTIVE), search = new Search(terminal), gesture = new SelectionGesture(terminal), other = open("other"), otherSearch = new Search(other);
+    search.needle = "text";
+    search.run();
+    terminal.onBell(() => {
+      results.push(...[
+        () => tracked.set(ACTIVE), () => tracked.close(), () => { search.needle = "x"; }, () => search.feed(), () => search.tick(), () => search.run(), () => search.selectNext(), () => search.close(),
+        () => gesture.press(terminal.gridRef(ACTIVE), { position: { x: 0, y: 0 } }), () => gesture.release(null), () => gesture.deepPress(), () => gesture.reset(), () => gesture.close(),
+        () => search.matches(), () => tracked.snapshot()!.text, () => terminal.selectAll()!.text(), () => gesture.clickCount, () => { otherSearch.needle = "other"; otherSearch.run(); },
+      ].map(attempt));
+    });
+    terminal.vtWrite("\x07");
+    return `${results.join()}, then ${tracked.snapshot()!.text}${other.text().length}${otherSearch.totalMatches}`;
+  },
+  "stale selections": () => {
+    const terminal = open("some text"), selection = terminal.selectWord(terminal.gridRef(ACTIVE))!, ref = selection.start;
+    const formatter = new Formatter(terminal), gesture = new SelectionGesture(terminal);
+    formatter.selection = selection;
+    terminal.vtWrite("more");
+    return [
+      ...uses(selection), () => formatter.format(), () => { formatter.selection = selection; }, () => { terminal.selection = selection; }, () => terminal.selectAll()!.equals(selection),
+      () => terminal.selectWord(ref), () => terminal.selectLine(ref), () => terminal.selectOutput(ref), () => terminal.selectWordBetween(ref, ref), () => terminal.select(ref, ref), () => terminal.pointFromGridRef(ref, "active"),
+      () => gesture.press(ref, { position: { x: 0, y: 0 } }), () => gesture.release(ref),
+    ].map(attempt).join();
+  },
+  "selection set, and so stale": () => {
+    const terminal = open("some text"), selection = terminal.selectAll()!;
+    terminal.selection = selection;
+    return [() => selection.text(), () => terminal.selection!.text()].map(attempt).join();
+  },
+  "selection in freed history": () => {
+    const terminal = open();
+    terminal.scrollbackMaxBytes = null;
+    terminal.vtWrite("needle\r\n".repeat(5000));
+    const formatter = new Formatter(terminal), search = new Search(terminal), gesture = new SelectionGesture(terminal), first: Point = { space: "screen", x: 0, y: 0 };
+    const selection = terminal.selectWord(terminal.gridRef(first))!, tracked = terminal.trackGridRef(first);
+    formatter.selection = selection;
+    gesture.press(terminal.gridRef(first), { position: { x: 0, y: 0 } });
+    search.needle = "needle";
+    search.run();
+    while (search.selectPrev()!.index !== 4999);
+    const matches = search.matches();
+    terminal.scrollbackMaxBytes = 0;
+    terminal.vtWrite("needle\r\n".repeat(3000));
+    const results = [...uses(selection), ...uses(matches.at(-1)!), () => formatter.format(), () => search.matches(), () => search.selectedMatch].map(attempt);
+    const next = search.selectNext()!;
+    return `${[...new Set(results)].join()}, ${next.selection.text()}, ${tracked.snapshot()?.text ?? "gone"}, ${gesture.anchor?.text ?? "gone"}, ${search.matches().every((match) => match.text() === "needle")}`;
+  },
+  "search in a screen that went away": () => {
+    const terminal = open("needle"), search = new Search(terminal);
+    search.needle = "needle";
+    for (let i = 0; i < 200; i++) {
+      terminal.vtWrite(`\x1b[?1049h\x1b[H${"needle\r\n".repeat(i % 7)}`);
+      if (i % 2 === 0) search.run(); else search.feed();
+      terminal.vtWrite(i % 3 === 0 ? "\x1bc needle" : "\x1b[?1049l");
+      Bun.gc(i % 20 === 0);
+      search.tick();
+      search.selectNext();
+      terminal.resize(5 + (i % 30), 2 + (i % 5));
+      search.selectPrev();
+    }
+    search.run();
+    return `${search.matches().every((match) => match.text().replace("\n", "") === "needle")}`;
+  },
+  "bad selections": () => {
+    const terminal = open("some text"), other = open("other"), ref = terminal.gridRef(ACTIVE), foreign = other.gridRef(ACTIVE), selection = terminal.selectAll()!, wrong = (value: unknown) => value as never;
+    const formatter = new Formatter(terminal);
+    return [
+      () => terminal.select(wrong(ACTIVE), ref), () => terminal.select(ref, wrong(null)), () => terminal.select(ref, foreign), () => terminal.select(ref, ref, wrong(1)), () => terminal.selectWord(foreign), () => terminal.selectWord(wrong({})),
+      () => terminal.selectWord(ref, { boundaryCodepoints: wrong(5) }), () => terminal.selectLine(ref, { whitespace: wrong([]) }), () => terminal.selectLine(ref, { semanticPromptBoundary: wrong("yes") }), () => terminal.pointFromGridRef(foreign, "active"), () => terminal.pointFromGridRef(ref, wrong("nowhere")),
+      () => { terminal.selection = wrong({}); }, () => { terminal.selection = other.selectAll(); }, () => { terminal.selection = wrong(undefined); }, () => { formatter.selection = other.selectAll(); }, () => { formatter.selection = wrong(5); },
+      () => selection.adjust(wrong("sideways")), () => selection.toOrdered(wrong("backward")), () => selection.contains(wrong(null)), () => selection.equals(other.selectAll()!), () => selection.equals(wrong({})), () => terminal.trackGridRef({ space: "active", x: 0, y: 99 }),
+    ].map(attempt).join();
+  },
+  "bad events": () => {
+    const keys = new key.Encoder(), pointer = new mouse.Encoder(), wrong = (value: unknown) => value as never, position = { x: 0, y: 0 };
+    const size = { screenWidth: 10, screenHeight: 10, cellWidth: 1, cellHeight: 1 };
+    return [
+      () => keys.encode(wrong(null)), () => keys.encode({ key: wrong("A") }), () => keys.encode({ key: wrong("toString") }), () => keys.encode({ action: wrong("hold") }), () => keys.encode({ mods: 1024 }), () => keys.encode({ consumedMods: -1 }), () => keys.encode({ composing: wrong(1) }),
+      () => keys.encode({ utf8: wrong(5) }), () => keys.encode({ utf8: "\x03" }), () => keys.encode({ utf8: "a\x7f" }), () => keys.encode({ unshiftedCodepoint: 0x110000 }), () => keys.encode({ win32: wrong(5) }), () => keys.encode({ win32: { virtualKey: 256 } }), () => keys.encode({ win32: { unicodeChar: 65536 } }),
+      () => keys.setKittyFlags(32), () => keys.setMacosOptionAsAlt(wrong("both")), () => keys.setWin32Input(wrong(1)), () => keys.setCursorKeyApplication(wrong(undefined)), () => keys.setOptionsFromTerminal(wrong({})),
+      () => pointer.encode(wrong({})), () => pointer.encode({ position: { x: NaN, y: 0 } }), () => pointer.encode({ position: { x: 1e9, y: 0 } }), () => pointer.encode({ position: { x: 0, y: -Infinity } }), () => pointer.encode({ position, button: wrong("first") }), () => pointer.encode({ position, action: wrong("click") }), () => pointer.encode({ position, mods: 0.5 }),
+      () => pointer.setSize(wrong(null)), () => pointer.setSize({ ...size, cellWidth: 0 }), () => pointer.setSize({ ...size, screenHeight: 100_000 }), () => pointer.setSize({ ...size, paddingLeft: -1 }), () => pointer.setFormat(wrong("text")), () => pointer.setTrackingMode(wrong(3)), () => pointer.setTrackLastCell(wrong(null)), () => pointer.setAnyButtonPressed(wrong("")),
+      () => focus.encode(wrong("maybe")), () => paste.encode(wrong(5), true), () => paste.encode("x", wrong(undefined)), () => paste.isSafe(wrong(null)),
+    ].map(attempt).join();
+  },
+  "bad gestures": () => {
+    const terminal = open("text"), gesture = new SelectionGesture(terminal), wrong = (value: unknown) => value as never, position = { x: 0, y: 0 }, geometry = { columns: 20, cellWidth: 10, screenHeight: 40 };
+    const ref = terminal.gridRef(ACTIVE), foreign = open("x").gridRef(ACTIVE);
+    return [
+      () => gesture.press(ref, wrong(undefined)), () => gesture.press(ref, wrong({})), () => gesture.press(wrong(null), { position }), () => gesture.press(foreign, { position }), () => gesture.press(ref, { position: { x: NaN, y: 0 } }), () => gesture.press(ref, { position, time: -1 }), () => gesture.press(ref, { position, time: Infinity }),
+      () => gesture.press(ref, { position, repeatDistance: wrong("1") }), () => gesture.press(ref, { position, behaviors: wrong(["word"]) }), () => gesture.press(ref, { position, behaviors: wrong(["a", "b", "c"]) }), () => gesture.press(ref, { position, boundaryCodepoints: wrong(1) }),
+      () => gesture.drag(ref, wrong({ position })), () => gesture.drag(ref, { position, geometry: { ...geometry, columns: 0 } }), () => gesture.drag(ref, { position, geometry: { ...geometry, cellWidth: 0 } }), () => gesture.drag(ref, { position, geometry, rectangle: wrong(1) }), () => gesture.autoscrollTick(wrong(null), { position, geometry }), () => gesture.autoscrollTick({ x: 0, y: -1 }, { position, geometry }), () => gesture.release(wrong({})),
+      // After good ones, whose cells the native events must not fall back to.
+      () => { gesture.press(ref, { position }); gesture.press(wrong(undefined), { position }); }, () => { gesture.drag(ref, { position, geometry }); gesture.drag(wrong(undefined), { position, geometry }); }, () => { gesture.release(ref); gesture.release(wrong(undefined)); },
+    ].map(attempt).join();
+  },
+  "other objects after close": () => {
+    const terminal = open("text"), keys = new key.Encoder(), pointer = new mouse.Encoder(), tracked = terminal.trackGridRef(ACTIVE), search = new Search(terminal), gesture = new SelectionGesture(terminal);
+    const all = [keys, pointer, tracked, search, gesture];
+    const closing = [...all, ...all].map((object) => attempt(() => object.close()));
+    return [...new Set(closing), ...[
+      () => keys.encode({}), () => keys.setOptionsFromTerminal(terminal), () => keys.setKittyFlags(0), () => pointer.encode({ position: { x: 0, y: 0 } }), () => pointer.reset(), () => pointer.setFormat("sgr"), () => pointer.setOptionsFromTerminal(terminal),
+      () => tracked.hasValue, () => tracked.snapshot(), () => tracked.point("active"), () => tracked.set(ACTIVE),
+      () => { search.needle = "x"; }, () => search.feed(), () => search.tick(), () => search.run(), () => search.status, () => search.totalMatches, () => search.selectNext(), () => search.selectedMatch, () => search.matches(), () => { search.scroll = "none"; },
+      () => gesture.release(null), () => gesture.deepPress(), () => gesture.reset(), () => gesture.clickCount, () => gesture.anchor,
+    ].map(attempt)].join();
+  },
+  "events that close things while they are read": () => {
+    const position = { x: 0, y: 0 }, closing = (use: (terminal: Terminal, encoder: key.Encoder, pointer: mouse.Encoder) => unknown): string => {
+      const terminal = open("text"), encoder = new key.Encoder(), pointer = new mouse.Encoder();
+      pointer.setTrackingMode("any");
+      return attempt(() => use(terminal, encoder, pointer));
+    };
+    return [
+      closing((_, encoder) => encoder.encode({ get utf8() { encoder.close(); return "x"; } })),
+      closing((_, __, pointer) => pointer.encode({ position: { x: 0, get y() { pointer.close(); return 0; } } })),
+      closing((terminal) => terminal.select(terminal.gridRef(ACTIVE), terminal.gridRef(ACTIVE)).contains({ space: "active", x: 0, get y() { terminal.close(); return 0; } })),
+      closing((terminal) => terminal.selectWord(terminal.gridRef(ACTIVE), { get boundaryCodepoints() { terminal.close(); return "x"; } })),
+      closing((terminal) => new SelectionGesture(terminal).press(terminal.gridRef(ACTIVE), { position, get time() { terminal.close(); return 0; } })),
+      closing((terminal) => terminal.trackGridRef({ space: "active", x: 0, get y() { terminal.close(); return 0; } })),
+      closing((terminal) => { terminal.onPtyWrite(() => {}); return terminal.paste("x", { get allowUnsafe() { terminal.close(); return true; } }); }),
+    ].join();
+  },
+  "an event from inside another": () => {
+    // Every encoder fills in the same native event, so one used while another is being read must not mix with it.
+    const encoder = new key.Encoder(), inner = new key.Encoder();
+    let between = "";
+    const outer = encoder.encode({ key: "KeyA", utf8: "a", get mods() { between = new TextDecoder().decode(inner.encode({ key: "ArrowUp" })); return 0; } });
+    encoder.setWin32Input(true);
+    const win32 = encoder.encode({ key: "KeyA", utf8: "a", win32: { get virtualKey() { inner.encode({ key: "KeyZ", win32: { unicodeChar: 122 } }); return 65; } } });
+    return `${between.slice(1)} ${new TextDecoder().decode(outer)} ${new TextDecoder().decode(win32).slice(1)}`;
   },
   "stale references": () => {
     const terminal = open("text"), ref = terminal.gridRef(ACTIVE);
@@ -229,11 +381,11 @@ const megabytes = () => Math.round(process.memoryUsage.rss() / 1024 / 1024);
 const settle = async () => { for (let i = 0; i < 5; i++) { Bun.gc(true); await Bun.sleep(5); } };
 
 /** Counts the calls to one of the library's free functions from here on. */
-function countCalls(name: "ghostty_terminal_free" | "ghostty_render_state_free" | "ghostty_formatter_free"): () => number {
+function countCalls(name: keyof Library["symbols"] & `${string}_free`): () => number {
   const library = native() as { symbols: Library["symbols"] };
   const { symbols } = library;
   let calls = 0;
-  library.symbols = { ...symbols, [name]: (handle: Pointer) => { calls++; symbols[name](handle); } };
+  library.symbols = { ...symbols, [name]: (handle: Pointer, ...rest: unknown[]) => { calls++; (symbols[name] as (handle: Pointer, ...rest: unknown[]) => void)(handle, ...rest); } };
   return () => calls;
 }
 
@@ -263,6 +415,15 @@ const longCases: Record<string, () => Promise<string>> = {
     snapshot.clean();
     using formatter = new Formatter(terminal);
     terminal.scrollViewport("top");
+    using keys = new key.Encoder();
+    using search = new Search(terminal);
+    using gesture = new SelectionGesture(terminal);
+    using tracked = terminal.trackGridRef(ACTIVE);
+    search.needle = "line";
+    search.run();
+    gesture.press(tracked.snapshot()!, { position: { x: 0, y: 0 } });
+    terminal.selection = search.matches()[0]!;
+    if (keys.encode({ key: "Enter" }).length !== 1 || search.totalMatches !== 30 || gesture.clickCount !== 1 || !terminal.paste("x") || terminal.selection.text() !== "line") throw new Error("wrong result");
     if (!formatter.format().startsWith("line") || terminal.gridRef(ACTIVE).cell.fgColor === null || terminal.vt() === "") throw new Error("wrong result");
   }),
   "5000 forgotten": async () => {
@@ -283,6 +444,22 @@ const longCases: Record<string, () => Promise<string>> = {
       if (new Formatter(terminal).format() === "never") throw new Error("wrong result");
     });
     return JSON.stringify({ ...JSON.parse(result), freed: freed() });
+  },
+  "forgotten input objects": async () => {
+    const names = ["key_encoder", "mouse_encoder", "tracked_grid_ref", "search", "selection_gesture"] as const;
+    const freed = names.map((name) => countCalls(`ghostty_${name}_free`)), terminals = countCalls("ghostty_terminal_free");
+    const shared = open("shared");
+    const result = await memory(3000, (i) => {
+      const terminal = i % 2 === 0 ? shared : open("some text");
+      terminal.trackGridRef(ACTIVE);
+      const search = new Search(terminal), gesture = new SelectionGesture(terminal);
+      search.needle = "text";
+      search.run();
+      gesture.press(terminal.gridRef(ACTIVE), { position: { x: 0, y: 0 } });
+      if (new key.Encoder().setOptionsFromTerminal(terminal).encode({ key: "Enter" })[0] !== 13 || new mouse.Encoder().encode({ position: { x: 0, y: 0 } }).length !== 0) throw new Error("wrong result");
+    });
+    if (shared.selectAll()!.text() !== "shared") throw new Error("wrong result");
+    return JSON.stringify({ ...JSON.parse(result), freed: freed.map((count) => count()), terminals: terminals() });
   },
   "forgotten readers of open terminals": async () => {
     const terminals = Array.from({ length: 300 }, () => open("text"));

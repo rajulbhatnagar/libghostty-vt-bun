@@ -30,7 +30,7 @@ Counted from the libghostty-vt 1.1.0 headers: **216 functions, 87 enums, 63 stru
 | First (4) | Reply to the program (`write_pty`), bell, title changed, size query |
 | Second (5) | Folder changed, colour scheme query, device attributes, render hold, reset |
 | When someone asks (8) | Clipboard read and write, notification, progress, program status, shell prompt marks, unknown sequence, window resize |
-| Needs the C helper (3) | Version query and enquiry. Their callbacks return a struct by value, which a Bun callback cannot do. Unset, the library reports "libghostty" for the first and sends nothing for the second. The reader that `terminal_paste` takes its data from (second release) is handed a struct by value, which a Bun callback cannot take either |
+| Needs the C helper (3) | Version query and enquiry. Their callbacks return a struct by value, which a Bun callback cannot do. Unset, the library reports "libghostty" for the first and sends nothing for the second. The reader that `terminal_paste` takes its data from is handed a struct by value, which a Bun callback cannot take either, so that one is in the helper (step 7) |
 | Never (11) | 4 allocator, 2 reader and writer, 2 clipboard replies as bound types (the binding calls them), 3 process-wide hooks unless images are added |
 
 ## Names, next to the Rust bindings
@@ -51,23 +51,33 @@ The interface follows [libghostty-rs](https://github.com/uzaaft/libghostty-rs) 0
 | `grid_ref(Point)`, `GridRef`: `cell`, `row`, `style`, `graphemes`, `hyperlink_uri` | `gridRef(point)`, then `cell`, `row`, `style`, `text`, `hyperlinkUri` | First |
 | `Formatter`, `Format`, `Extras`, `format_alloc` | `Formatter`, `format()`, with `emit` and `extras` settings | First |
 | `error::Error` | `GhosttyError`, with the same names in `code` | First |
-| `track_grid_ref`, `Selection`, `Search`, `key`, `mouse`, `focus`, `paste` | The same names | Second |
+| `track_grid_ref`, `TrackedGridRef`: `has_value`, `snapshot`, `point`, `set`. `point_from_grid_ref` | `trackGridRef`, the same names, `pointFromGridRef` | Second |
+| `Selection`: `start`, `end`, `rectangle`, `adjust`, `contains`, `equals`, `order`, `to_ordered` | The same names | Second |
+| `select`, `select_all`, `select_line`, `select_output`, `select_word`, `select_word_between` | The same names. Where Rust chains `with_...` calls, here an object of options comes last | Second |
+| `selection::Gesture`, with `PressEvent`, `DragEvent` and so on | `SelectionGesture`, with `press`, `drag`, `release`, `autoscrollTick`, `deepPress` | Second |
+| `Search`: `set_needle`, `feed`, `tick`, `run`, `select_next`, `select_prev`, `matches`, `viewport_matches` | The same names, with `needle` as a property | Second |
+| `key::Encoder`, `mouse::Encoder`: `set_options_from_terminal`, the other setters, `encode` | The same names, under `key` and `mouse`. A setter can be followed by another | Second |
+| `key::Event`, `mouse::Event` | Plain objects, so there is nothing to close | Second |
+| `focus::Event::encode`, `paste::is_safe`, `paste::encode` | `focus.encode`, `paste.isSafe`, `paste.encode` | Second |
+| `on_pwd_changed`, `on_color_scheme`, `on_device_attributes`, `on_render_hold`, `on_reset` | `onPwdChanged`, `onColorScheme`, `onDeviceAttributes`, `onRenderHold`, `onReset` | Second |
 | `snapshot`, `osc`, `sgr`, `kitty`, `unicode`, `color` | The same names | When someone asks |
 | `alloc`, `get_multi` | None | Never |
 
 **In the first release, but not used so far (step 3):** `cell_get`, because cells are decoded here from the bits they are packed in, `render_state_set`, which sets a dirty mark that `clean()` handles and rows to read beyond the screen, and `build_info`.
 
-**Values of a terminal that are not bound yet:** the ones that need keys, mouse, or selection wait for the second release: Kitty keyboard flags, mouse shape, selection, cursor style defaults. Kitty images, clipboard limits, memory use, and checksum reports wait for a user.
+**In the second release, but not used (step 7):** `selection_gesture_get_multi` and `search_get_multi`, which save nothing here, and `key_event_free`, `mouse_event_free`, and `selection_gesture_event_free`, because one native event of each kind serves the whole process.
+
+**Values of a terminal that are not bound yet:** Kitty images, clipboard limits, memory use, and checksum reports wait for a user.
 
 **Left out of `snapshot.cursor`:** `passwordInput`. The library only repeats what the program around it has told it, and version 1.1.0 has no call to tell it, so it would always be false.
 
-**Names that differ from libghostty-rs:** `Mode` also has `WIN32_INPUT`. `Formatter` has no selection until selections are bound. `gridRef(point)` takes `{ space, x, y }` in one object. `scrollViewport` takes `"top"`, `"bottom"`, `{ delta }`, `{ row }`, or `{ deltaPrompt }`.
+**Names that differ from libghostty-rs:** `Mode` also has `WIN32_INPUT`. `Formatter` has `selection` as a setting. `Key` has the names of `KeyboardEvent.code`: `"KeyA"`, `"ArrowUp"`. `terminal.paste` takes text, not a clipboard with several kinds of data. `gridRef(point)` takes `{ space, x, y }` in one object. `scrollViewport` takes `"top"`, `"bottom"`, `{ delta }`, `{ row }`, or `{ deltaPrompt }`.
 
 Snapshots, rows and cells are copies that never change, so they are safe to keep. In Rust a row is valid until the next `update()`.
 
 ## Structs
 
-- 17 functions pass or return a struct by value. Two are in the first release (`terminal_scroll_viewport`, `terminal_grid_ref`), 6 come later, 9 are never bound.
+- 17 functions pass or return a struct by value. Two are in the first release (`terminal_scroll_viewport`, `terminal_grid_ref`), 6 in the second, 9 are never bound.
 - Structs that start with a `size` field must have it set, so a newer library knows how much it may write.
 - The two packed types, the cell (`GhosttyCell`) and the style flags (`GhosttyStyleFlags`), have their bits read at load time.
 

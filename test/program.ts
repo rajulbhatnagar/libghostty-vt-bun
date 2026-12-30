@@ -1,5 +1,5 @@
 // A whole program, to run as it is, bundled, or compiled. Prints a screen, then where the library and its helper came from.
-import { Formatter, RenderState, Terminal } from "../src/index.ts";
+import { Formatter, key, mouse, RenderState, Search, Terminal } from "../src/index.ts";
 import { native } from "../src/library.ts";
 
 using terminal = new Terminal(20, 2);
@@ -17,6 +17,19 @@ using formatter = new Formatter(terminal);
 const history = formatter.format().split("\n").length;
 terminal.scrollViewport("top");
 console.log(JSON.stringify({ answers, title: terminal.title, history, top: terminal.gridRef({ space: "viewport", x: 0, y: 0 }).text, view: terminal.text().slice(0, 5) }));
+using keys = new key.Encoder();
+using pointer = new mouse.Encoder();
+using search = new Search(terminal);
+const show = (data: Uint8Array): string => new TextDecoder().decode(data).replace("\x1b", "^[");
+search.needle = "PROGRAM";
+search.run();
+answers.length = 0;
+terminal.paste("pasted");
+console.log(JSON.stringify({
+  key: show(keys.setOptionsFromTerminal(terminal).encode({ key: "ArrowUp" })),
+  mouse: show(pointer.setTrackingMode("normal").setFormat("sgr").encode({ button: "left", position: { x: 0, y: 0 } })),
+  pasted: answers[0], found: search.selectNext()?.selection.text(), word: terminal.selectWord(terminal.gridRef({ space: "screen", x: 0, y: 0 }))?.text(),
+}));
 // Built-in objects are read-only only in a program compiled ahead of time.
 let aot = false;
 try {

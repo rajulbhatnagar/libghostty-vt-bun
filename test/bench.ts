@@ -1,7 +1,7 @@
 // Times reading and exporting a full 120x40 screen. Run it both ways:
 //   bun test/bench.ts
 //   bun compile --outfile=build/bench test/bench.ts && build/bench
-import { Formatter, RenderState, Terminal, type Snapshot } from "../src/index.ts";
+import { Formatter, key, mouse, RenderState, Search, Terminal, type Snapshot } from "../src/index.ts";
 
 const COLS = 120, ROWS = 40;
 let sink = 0;
@@ -58,6 +58,22 @@ results["write a character, update(), read its row"] = median(() => {
   state.update(terminal).clean();
 });
 results["update(), nothing changed"] = median(() => { sink += state.update(terminal).rows.length; });
+{
+  using keys = new key.Encoder();
+  using pointer = new mouse.Encoder();
+  pointer.setSize({ screenWidth: COLS * 8, screenHeight: ROWS * 16, cellWidth: 8, cellHeight: 16 }).setTrackingMode("any").setFormat("sgr");
+  results["a key, with the terminal's modes"] = each(200, () => { sink += keys.setOptionsFromTerminal(terminal).encode({ key: "KeyC", utf8: "c", mods: key.Mods.CTRL, unshiftedCodepoint: 99 }).length; });
+  results["a mouse move"] = each(200, (n) => { sink += pointer.encode({ action: "motion", position: { x: n, y: n } }).length; });
+}
+const word = () => terminal.selectWord(terminal.gridRef({ space: "active", x: 30, y: 5 }))!;
+results["selectWord()"] = each(200, () => { sink += word().order().length; });
+results["selectWord() and its text()"] = each(200, () => { sink += word().text().length; });
+results["selectAll() and its text()"] = median(() => { sink += terminal.selectAll()!.text().length; });
+results["update(), every row changed and selected"] = median(() => { state.update(terminal).clean(); }, () => {
+  terminal.vtWrite("\x1b[2J" + ordinary);
+  terminal.selection = terminal.selectAll();
+});
+terminal.selection = null;
 results["update(), a new color in every cell"] = full(colorful);
 results["update(), every cell a family emoji"] = full(emoji);
 {
@@ -66,6 +82,11 @@ results["update(), every cell a family emoji"] = full(emoji);
   for (let line = 0; line < 10_000; line++) long.vtWrite(`\x1b[3${line % 8}m${"some words ".repeat(8)}\r\n`);
   using formatter = new Formatter(long);
   results["a Formatter, 10,000 lines of history"] = median(() => { sink += formatter.format().length; });
+  using search = new Search(long);
+  results["search 10,000 lines, 80,000 matches"] = median(() => { search.needle = "words"; search.run(); sink += search.totalMatches; }, () => { search.needle = null; });
+  results["selectNext() among them"] = median(() => { sink += search.selectNext()!.index; });
+  results["viewportMatches()"] = median(() => { sink += search.viewportMatches().length; });
+  results["search 10,000 lines, no match"] = median(() => { search.needle = "nothing"; search.run(); sink += search.totalMatches; }, () => { search.needle = null; });
 }
 const chunk = new TextEncoder().encode("\x1b[1;32mok\x1b[0m \x1b[38;5;208mpath/to/file\x1b[0m:\x1b[2m12\x1b[22m message text\r\n".repeat(800)).slice(0, 65536);
 const perWrite = median(() => terminal.vtWrite(chunk));

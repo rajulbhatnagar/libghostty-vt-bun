@@ -21,3 +21,48 @@ EXPORT GhosttyResult helper_terminal_scroll_viewport(void* address, GhosttyTermi
 EXPORT GhosttyResult helper_terminal_grid_ref(void* address, GhosttyTerminal terminal, const GhosttyPoint* point, GhosttyGridRef* out_ref) {
   return TYPED(ghostty_terminal_grid_ref, address)(terminal, *point, out_ref);
 }
+
+EXPORT GhosttyResult helper_terminal_grid_ref_track(void* address, GhosttyTerminal terminal, const GhosttyPoint* point, GhosttyTrackedGridRef* out_ref) {
+  return TYPED(ghostty_terminal_grid_ref_track, address)(terminal, *point, out_ref);
+}
+
+EXPORT GhosttyResult helper_tracked_grid_ref_set(void* address, GhosttyTrackedGridRef ref, GhosttyTerminal terminal, const GhosttyPoint* point) {
+  return TYPED(ghostty_tracked_grid_ref_set, address)(ref, terminal, *point);
+}
+
+EXPORT GhosttyResult helper_terminal_selection_contains(void* address, GhosttyTerminal terminal, const GhosttySelection* selection, const GhosttyPoint* point, bool* out_contains) {
+  return TYPED(ghostty_terminal_selection_contains, address)(terminal, selection, *point, out_contains);
+}
+
+EXPORT GhosttyResult helper_key_event_set_utf8(void* address, GhosttyKeyEvent event, const GhosttyString* utf8) {
+  return TYPED(ghostty_key_event_set_utf8, address)(event, *utf8);
+}
+
+EXPORT GhosttyResult helper_key_event_set_win32(void* address, GhosttyKeyEvent event, const GhosttyKeyEventWin32* win32) {
+  return TYPED(ghostty_key_event_set_win32, address)(event, *win32);
+}
+
+EXPORT GhosttyResult helper_mouse_event_set_position(void* address, GhosttyMouseEvent event, const GhosttyMousePosition* position) {
+  return TYPED(ghostty_mouse_event_set_position, address)(event, *position);
+}
+
+/** Gives the library the one text there is to paste, which `userdata` points to. */
+static bool read_text(void* userdata, GhosttyString mime, GhosttyWriter writer) {
+  (void)mime;
+  const GhosttyString* text = userdata;
+  return writer.write(writer.userdata, text->ptr, text->len);
+}
+
+/** Pastes `text`. The library reads it through a callback that is handed structs by value, which Bun's FFI cannot take. */
+EXPORT GhosttyResult helper_terminal_paste(void* address, GhosttyTerminal terminal, const GhosttyString* text, bool allow_unsafe, bool* out_pasted) {
+  static const char plain[] = "text/plain";
+  const GhosttyString mime = {.ptr = (const uint8_t*)plain, .len = sizeof(plain) - 1};
+  GhosttyPaste paste = GHOSTTY_INIT_SIZED(GhosttyPaste);
+  paste.source = GHOSTTY_PASTE_SOURCE_TEXT;
+  paste.mimes = &mime;
+  paste.mimes_len = 1;
+  paste.reader.read = read_text;
+  paste.reader.userdata = (void*)text;
+  paste.allow_unsafe = allow_unsafe;
+  return TYPED(ghostty_terminal_paste, address)(terminal, &paste, out_pasted);
+}

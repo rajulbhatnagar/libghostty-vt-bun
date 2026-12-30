@@ -56,7 +56,7 @@ const types = ((): Readonly<Record<string, Type>> => {
 const offset = (type: string, field: string): number => types[`Ghostty${type}`]!.fields[field]!.offset;
 
 const SCRATCH = 64 * 1024;
-const scratch = fn("wasm_alloc")(SCRATCH), input = fn("wasm_alloc")(SCRATCH), handles = fn("wasm_alloc")(64);
+const scratch = fn("wasm_alloc")(SCRATCH), input = fn("wasm_alloc")(SCRATCH), handles = fn("wasm_alloc")(64); // Eight slots, numbered from 0.
 const row = { terminal_get: fn("terminal_get"), cells_get: fn("render_state_row_cells_get"), select: fn("render_state_row_cells_select"), cell_get: fn("cell_get"), row_get: fn("row_get") };
 
 /** Calls something that writes a value to an address. Returns whether there was one. */
@@ -120,6 +120,8 @@ export class WasmTerminal {
     this.#iterator = create("render_state_row_iterator_new", 2);
     this.#cells = create("render_state_row_cells_new", 3);
   }
+
+  get handle(): number { return this.#terminal; }
 
   vtWrite(data: string | Uint8Array): void {
     const all = typeof data === "string" ? new TextEncoder().encode(data) : data;
@@ -266,4 +268,216 @@ export class WasmTerminal {
 export function describe(ref: GridRef) {
   const { text, wide: width, style } = plain(ref.cell), { isWrapped, isWrapContinuation } = ref.row;
   return { text, wide: width, style, link: ref.hyperlinkUri, isWrapped, isWrapContinuation };
+}
+
+/** One GhosttyPoint in the scratch space of a call, for the space with this number. */
+function putPoint(at: number, tag: number, x: number, y: number): void {
+  bytes(at, types["GhosttyPoint"]!.size).fill(0);
+  view().setUint32(at + offset("Point", "tag"), tag, true);
+  view().setUint16(at + offset("Point", "value") + offset("PointCoordinate", "x"), x, true);
+  view().setUint32(at + offset("Point", "value") + offset("PointCoordinate", "y"), y, true);
+}
+
+/** Text in the input space, and a GhosttyString for it at `at`. */
+function putString(at: number, text: Uint8Array): void {
+  bytes(input, text.length).set(text);
+  view().setUint32(at + offset("String", "ptr"), input, true);
+  view().setUint32(at + offset("String", "len"), text.length, true);
+}
+
+/** What an encoder writes. */
+function encoded(call: (into: number, room: number, length: number) => number): Uint8Array {
+  ok(call(scratch + 1024, SCRATCH - 1024, scratch));
+  return bytes(scratch + 1024, view().getUint32(scratch, true)).slice();
+}
+
+/** Any of the library's encoders for keys or the mouse. Options and values are the library's own numbers. */
+class WasmEncoder {
+  protected readonly encoder: number;
+  protected readonly event: number;
+  readonly #kind: "key" | "mouse";
+
+  constructor(kind: "key" | "mouse") {
+    this.#kind = kind;
+    this.encoder = create(`${kind}_encoder_new`, 5);
+    this.event = create(`${kind}_event_new`, 6);
+  }
+
+  setFrom(terminal: WasmTerminal): void { ok(fn(`${this.#kind}_encoder_set_from_terminal`)(this.encoder, terminal.handle)); }
+
+  set(option: number, value: number): void {
+    view().setUint32(scratch, value, true);
+    ok(fn(`${this.#kind}_encoder_set`)(this.encoder, option, scratch));
+  }
+
+  close(): void {
+    fn(`${this.#kind}_event_free`)(this.event);
+    fn(`${this.#kind}_encoder_free`)(this.encoder);
+  }
+}
+
+export interface PlainKey {
+  readonly action: number;
+  readonly key: number;
+  readonly mods: number;
+  readonly consumed: number;
+  readonly composing: boolean;
+  readonly utf8: string;
+  readonly unshifted: number;
+  readonly win32: { readonly virtualKey: number; readonly scanCode: number; readonly extended: boolean; readonly unicodeChar: number | undefined };
+}
+
+export class WasmKeyEncoder extends WasmEncoder {
+  constructor() { super("key"); }
+
+  encode({ action, key, mods, consumed, composing, utf8, unshifted, win32 }: PlainKey): Uint8Array {
+    const set = (name: string, value: number): void => ok(fn(`key_event_set_${name}`)(this.event, value));
+    set("action", action);
+    set("key", key);
+    set("mods", mods);
+    set("consumed_mods", consumed);
+    set("composing", Number(composing));
+    set("unshifted_codepoint", unshifted);
+    putString(scratch, new TextEncoder().encode(utf8));
+    set("utf8", scratch);
+    const at = scratch + 16, field = (name: string): number => at + offset("KeyEventWin32", name);
+    bytes(at, types["GhosttyKeyEventWin32"]!.size).fill(0);
+    view().setUint16(field("virtual_key"), win32.virtualKey, true);
+    view().setUint16(field("scan_code"), win32.scanCode, true);
+    view().setUint8(field("extended"), Number(win32.extended));
+    view().setUint8(field("has_unicode_char"), Number(win32.unicodeChar !== undefined));
+    view().setUint16(field("unicode_char"), win32.unicodeChar ?? 0, true);
+    set("win32", at);
+    return encoded((into, room, length) => fn("key_encoder_encode")(this.encoder, this.event, into, room, length));
+  }
+}
+
+export interface PlainMouse {
+  readonly action: number;
+  readonly button: number | null;
+  readonly mods: number;
+  readonly x: number;
+  readonly y: number;
+}
+
+export class WasmMouseEncoder extends WasmEncoder {
+  constructor() { super("mouse"); }
+
+  setSize(size: Readonly<Record<string, number>>): void {
+    const type = types["GhosttyMouseEncoderSize"]!;
+    bytes(scratch, type.size).fill(0);
+    view().setUint32(scratch + type.fields["size"]!.offset, type.size, true);
+    for (const [name, value] of Object.entries(size)) view().setUint32(scratch + type.fields[name]!.offset, value, true);
+    ok(fn("mouse_encoder_set")(this.encoder, c.MouseEncoderOption.SIZE, scratch));
+  }
+
+  encode({ action, button, mods, x, y }: PlainMouse): Uint8Array {
+    ok(fn("mouse_event_set_action")(this.event, action));
+    ok(button === null ? fn("mouse_event_clear_button")(this.event) : fn("mouse_event_set_button")(this.event, button));
+    ok(fn("mouse_event_set_mods")(this.event, mods));
+    view().setFloat32(scratch + offset("MousePosition", "x"), x, true);
+    view().setFloat32(scratch + offset("MousePosition", "y"), y, true);
+    ok(fn("mouse_event_set_position")(this.event, scratch));
+    return encoded((into, room, length) => fn("mouse_encoder_encode")(this.encoder, this.event, into, room, length));
+  }
+}
+
+export const wasmFocus = (event: number): Uint8Array => encoded((into, room, length) => fn("focus_encode")(event, into, room, length));
+
+export function wasmPaste(data: Uint8Array, bracketed: boolean): { safe: boolean; bytes: Uint8Array } {
+  bytes(input, data.length).set(data);
+  return {
+    safe: Boolean(fn("paste_is_safe")(input, data.length)),
+    bytes: encoded((into, room, length) => fn("paste_encode")(input, data.length, Number(bracketed), into, room, length)),
+  };
+}
+
+/** Both ends of a selection, counted from the oldest row, or `null` for none. */
+export type PlainSelection = { start: [number, number]; end: [number, number]; rectangle: boolean } | null;
+
+/** Selecting and searching with the WebAssembly library. Points are on the screen, counted from the oldest row. */
+export class WasmSelecting {
+  readonly #terminal: number;
+
+  constructor(terminal: WasmTerminal) { this.#terminal = terminal.handle; }
+
+  #ref(at: number, [x, y]: readonly [number, number]): void {
+    putPoint(scratch, c.PointTag.SCREEN, x, y);
+    ok(fn("terminal_grid_ref")(this.#terminal, scratch, at));
+  }
+
+  #read(at: number): PlainSelection {
+    const end = (field: string): [number, number] => {
+      ok(fn("terminal_point_from_grid_ref")(this.#terminal, at + offset("Selection", field), c.PointTag.SCREEN, scratch));
+      return [view().getUint16(scratch + offset("PointCoordinate", "x"), true), view().getUint32(scratch + offset("PointCoordinate", "y"), true)];
+    };
+    return { start: end("start"), end: end("end"), rectangle: view().getUint8(at + offset("Selection", "rectangle")) !== 0 };
+  }
+
+  #selection(call: (out: number) => number): PlainSelection {
+    const out = scratch + 512;
+    return got(call(out)) ? this.#read(out) : null;
+  }
+
+  /** The options struct of one of the functions, with nothing but its references set. */
+  #options(type: string, refs: Readonly<Record<string, readonly [number, number]>>): number {
+    const at = scratch + 256, { size, fields } = types[`Ghostty${type}`]!;
+    bytes(at, size).fill(0);
+    view().setUint32(at + fields["size"]!.offset, size, true);
+    for (const [name, point] of Object.entries(refs)) this.#ref(at + fields[name]!.offset, point);
+    return at;
+  }
+
+  all(): PlainSelection { return this.#selection((out) => fn("terminal_select_all")(this.#terminal, out)); }
+  word(ref: readonly [number, number]): PlainSelection {
+    const options = this.#options("TerminalSelectWordOptions", { ref });
+    return this.#selection((out) => fn("terminal_select_word")(this.#terminal, options, out));
+  }
+  wordBetween(start: readonly [number, number], end: readonly [number, number]): PlainSelection {
+    const options = this.#options("TerminalSelectWordBetweenOptions", { start, end });
+    return this.#selection((out) => fn("terminal_select_word_between")(this.#terminal, options, out));
+  }
+  line(ref: readonly [number, number]): PlainSelection {
+    const options = this.#options("TerminalSelectLineOptions", { ref });
+    return this.#selection((out) => fn("terminal_select_line")(this.#terminal, options, out));
+  }
+  output(ref: readonly [number, number]): PlainSelection {
+    this.#ref(scratch + 256, ref);
+    return this.#selection((out) => fn("terminal_select_output")(this.#terminal, scratch + 256, out));
+  }
+
+  /** A selection after some moves of its end, with its order and whether `point` is in it. */
+  adjusted(start: readonly [number, number], end: readonly [number, number], rectangle: boolean, moves: readonly number[], point: readonly [number, number]) {
+    const at = scratch + 256;
+    bytes(at, types["GhosttySelection"]!.size).fill(0);
+    this.#ref(at + offset("Selection", "start"), start);
+    this.#ref(at + offset("Selection", "end"), end);
+    view().setUint8(at + offset("Selection", "rectangle"), Number(rectangle));
+    for (const move of moves) ok(fn("terminal_selection_adjust")(this.#terminal, at, move));
+    ok(fn("terminal_selection_order")(this.#terminal, at, scratch));
+    const order = view().getUint32(scratch, true);
+    putPoint(scratch, c.PointTag.SCREEN, ...(point as [number, number]));
+    ok(fn("terminal_selection_contains")(this.#terminal, at, scratch, scratch + 128));
+    return { selection: this.#read(at), order, contains: view().getUint8(scratch + 128) !== 0 };
+  }
+
+  matches(needle: string): PlainSelection[] {
+    const search = create("search_new", 7, this.#terminal), buffer = scratch + 256;
+    putString(scratch, new TextEncoder().encode(needle));
+    ok(fn("search_set")(search, c.SearchOption.NEEDLE, scratch));
+    ok(fn("search_run")(search));
+    bytes(buffer, types["GhosttySelectionBuffer"]!.size).fill(0);
+    const { size } = types["GhosttySelection"]!, get = (): number => fn("search_get")(search, c.SearchData.MATCHES, buffer);
+    let found: PlainSelection[] = [];
+    if (get() === c.Result.OUT_OF_SPACE) {
+      const count = view().getUint32(buffer + offset("SelectionBuffer", "len"), true), list = fn("wasm_alloc")(count * size);
+      view().setUint32(buffer + offset("SelectionBuffer", "ptr"), list, true);
+      view().setUint32(buffer + offset("SelectionBuffer", "cap"), count, true);
+      ok(get());
+      found = Array.from({ length: count }, (_, i) => this.#read(list + i * size));
+      fn("wasm_free")(list, count * size);
+    }
+    fn("search_free")(search);
+    return found;
+  }
 }

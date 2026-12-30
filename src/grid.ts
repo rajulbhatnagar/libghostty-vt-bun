@@ -3,8 +3,8 @@ import type { Pointer } from "bun:ffi";
 import { Cell, copyCells, read, style, usedPalette, type CellsCopy, type CellSource, type Style } from "./cell.ts";
 import { check, checkInteger, GhosttyError } from "./error.ts";
 import * as c from "./generated.ts";
-import { native } from "./library.ts";
-import { changeCount, terminalHandle, type Terminal } from "./terminal.ts";
+import { native, slot, takeHandle } from "./library.ts";
+import { changeCount, checkOutside, exclusiveHandle, terminalHandle, type Terminal } from "./terminal.ts";
 import { readText } from "./text.ts";
 import { getPaletteBytes } from "./values.ts";
 
@@ -20,6 +20,9 @@ export interface Point {
   readonly x: number;
   readonly y: number;
 }
+
+/** A place without its space. */
+export type Coordinate = Omit<Point, "space">;
 
 /** What a cell belongs to, in a shell that marks its prompts (OSC 133). */
 export type SemanticContent = "output" | "input" | "prompt";
@@ -38,17 +41,59 @@ const length = new BigUint64Array(new ArrayBuffer(8));
 const pointWords = new Uint32Array(new ArrayBuffer(c.Point.SIZE));
 let codepoints = new Uint32Array(new ArrayBuffer(64));
 
-/** The native reference to the cell at `point`. It is good until the terminal changes. */
-export function locate(terminal: Pointer, { space, x, y }: Point): Uint8Array {
-  const ref = new Uint8Array(new ArrayBuffer(c.GridRef.SIZE));
+function spaceNumber(space: Point["space"]): number {
+  const number = SPACES.indexOf(space);
+  if (number < 0) throw new GhosttyError("InvalidValue", `space must be one of ${SPACES.join(", ")}, not ${String(space)}`);
+  return number;
+}
+
+/** A copy of the caller's point, which is checked. Read it before asking for the terminal's handle: it may run the caller's code. */
+export function readPoint(point: Point): Point {
+  if (typeof point !== "object" || point === null) throw new GhosttyError("InvalidValue", "a point is an object like { space: \"active\", x: 0, y: 0 }");
+  const { space, x, y } = point;
+  spaceNumber(space);
+  return { space, x: checkInteger(x, 0, 0xffff, "x"), y: checkInteger(y, 0, 0xffffffff, "y") };
+}
+
+/** A GhosttyPoint, which is good until the next call. */
+export function packPoint({ space, x, y }: Point): Uint32Array {
   pointWords[c.Point.tag / 4] = SPACES.indexOf(space);
   pointWords[(c.Point.value + c.PointCoordinate.x) / 4] = x;
   pointWords[(c.Point.value + c.PointCoordinate.y) / 4] = y;
-  const result = native().gridRef(terminal, pointWords, ref);
+  return pointWords;
+}
+
+/** Throws for a point that the library did not find. */
+export function checkPoint(result: number, { space, x, y }: Point, what: string): void {
   if (result === c.Result.INVALID_VALUE) throw new GhosttyError("InvalidValue", `there is no cell ${x}, ${y} in the ${space}`);
-  check(result, "gridRef");
+  check(result, what);
+}
+
+/** The native reference to the cell at `point`. It is good until the terminal changes. */
+export function locate(terminal: Pointer, point: Point): Uint8Array {
+  const ref = new Uint8Array(new ArrayBuffer(c.GridRef.SIZE));
+  checkPoint(native().gridRef(terminal, packPoint(point), ref), point, "gridRef");
   return ref;
 }
+
+/** Reads the coordinate that `fill` writes. `null` if the cell is not in that space. */
+function readCoordinate(space: Point["space"], fill: (space: number, into: Uint32Array) => number): Coordinate | null {
+  const result = fill(spaceNumber(space), value);
+  if (result === c.Result.NO_VALUE) return null;
+  check(result, "point");
+  return { x: value[c.PointCoordinate.x / 4]! & 0xffff, y: value[c.PointCoordinate.y / 4]! };
+}
+
+/** Where a cell is in `space`, or `null` if it is not there. */
+export function pointFromGridRef(terminal: Terminal, ref: GridRef, space: Point["space"]): Coordinate | null {
+  const bytes = refBytes(ref, terminal), handle = terminalHandle(terminal);
+  return readCoordinate(space, (tag, into) => native().symbols.ghostty_terminal_point_from_grid_ref(handle, bytes, tag, into));
+}
+
+/** The bytes of a fresh reference into this terminal, for the library to read. */
+export let refBytes: (ref: GridRef, terminal: Terminal) => Uint8Array;
+/** The same, for a function that looks only at the screen in use and would go wrong with a cell of the other one. */
+export let refBytesInUse: (ref: GridRef, terminal: Terminal) => Uint8Array;
 
 /** A cell found with a `GridRef`. It keeps the values it had when it was read. */
 export class GridCell extends Cell {
@@ -82,18 +127,30 @@ export class GridRef {
   readonly #changes: number;
   readonly #ref: Uint8Array;
 
-  /** The same as `terminal.gridRef(point)`. */
-  constructor(terminal: Terminal, point: Point) {
-    if (typeof point !== "object" || point === null) throw new GhosttyError("InvalidValue", "a point is an object like { space: \"active\", x: 0, y: 0 }");
-    // The terminal's handle comes last: reading the caller's object may run the caller's code.
-    const { space, x, y } = point;
-    if (!SPACES.includes(space)) throw new GhosttyError("InvalidValue", `space must be one of ${SPACES.join(", ")}, not ${String(space)}`);
-    checkInteger(x, 0, 0xffff, "x");
-    checkInteger(y, 0, 0xffffffff, "y");
-    this.#ref = locate(terminalHandle(terminal), { space, x, y });
+  /** False for a cell of the screen that is not in use, which only a TrackedGridRef can lead to. */
+  readonly #inUse: boolean;
+
+  static {
+    refBytes = (ref, terminal) => {
+      if (typeof ref !== "object" || ref === null || !(#ref in ref)) throw new GhosttyError("InvalidValue", "expected a GridRef, as terminal.gridRef() gives");
+      if (ref.#terminal !== terminal) throw new GhosttyError("InvalidValue", "this GridRef belongs to another Terminal");
+      ref.#fresh();
+      return ref.#ref;
+    };
+    refBytesInUse = (ref, terminal) => {
+      const bytes = refBytes(ref, terminal);
+      if (!ref.#inUse) throw new GhosttyError("InvalidValue", "this GridRef is on the screen that is not in use now");
+      return bytes;
+    };
+  }
+
+  /** `ref` is what the library gave just now. It is kept. */
+  constructor(terminal: Terminal, ref: Uint8Array, inUse = true) {
+    this.#ref = ref;
     this.#terminal = terminal;
-    this.#x = x;
+    this.#x = ref[c.GridRef.x]! | (ref[c.GridRef.x + 1]! << 8);
     this.#changes = changeCount(terminal);
+    this.#inUse = inUse;
   }
 
   get cell(): GridCell {
@@ -140,9 +197,76 @@ export class GridRef {
   #fresh(): Pointer {
     const handle = terminalHandle(this.#terminal);
     if (changeCount(this.#terminal) !== this.#changes) {
-      throw new GhosttyError("Stale", "the terminal changed since this GridRef was made. Ask for a new one with terminal.gridRef()");
+      throw new GhosttyError("Stale", "the terminal changed since this GridRef was made. Ask for a new one, or keep the place with terminal.trackGridRef()");
     }
     return handle;
+  }
+}
+
+const forgotten = new FinalizationRegistry<Pointer>((handle) => native().symbols.ghostty_tracked_grid_ref_free(handle));
+
+/**
+ * Follows one cell while the terminal changes: when it moves up into the history, and when a resize wraps its line
+ * again. Close it when done, because the terminal does a little work for each one whenever it moves lines.
+ */
+export class TrackedGridRef {
+  readonly #terminal: Terminal;
+  #handle: Pointer | null;
+  /** Collected together with this object, and watched in its place: watching `this` slows its fields in compiled programs. */
+  readonly #life = {};
+
+  /** The same as `terminal.trackGridRef(point)`. */
+  constructor(terminal: Terminal, point: Point) {
+    const at = readPoint(point);
+    checkPoint(native().trackGridRef(exclusiveHandle(terminal), packPoint(at), slot), at, "trackGridRef");
+    this.#handle = takeHandle();
+    this.#terminal = terminal;
+    forgotten.register(this.#life, this.#handle, this.#life);
+  }
+
+  /** False once the cell is gone: erased, dropped from the history, or lost with its terminal. */
+  get hasValue(): boolean { return native().symbols.ghostty_tracked_grid_ref_has_value(this.#open()); }
+
+  /** The cell as it is now, or `null` if it is gone. Like every `GridRef`, use it at once. */
+  snapshot(): GridRef | null {
+    const ref = new Uint8Array(new ArrayBuffer(c.GridRef.SIZE)), { symbols } = native();
+    const result = symbols.ghostty_tracked_grid_ref_snapshot(this.#open(), ref);
+    if (result === c.Result.NO_VALUE) return null;
+    check(result, "snapshot");
+    // Every cell of the screen in use is somewhere in "screen". Those of the other one are not.
+    const place = symbols.ghostty_terminal_point_from_grid_ref(terminalHandle(this.#terminal), ref, c.PointTag.SCREEN, value);
+    return new GridRef(this.#terminal, ref, place === c.Result.SUCCESS);
+  }
+
+  /** Where the cell is now, or `null` if it is gone or not in that space. It is on the screen it was found on, even if another is in use now. */
+  point(space: Point["space"]): Coordinate | null {
+    const handle = this.#open();
+    return readCoordinate(space, (tag, into) => native().symbols.ghostty_tracked_grid_ref_point(handle, tag, into));
+  }
+
+  /** Follows another cell from now on. */
+  set(point: Point): void {
+    const at = readPoint(point), handle = this.#open();
+    checkPoint(native().setTrackedGridRef(handle, exclusiveHandle(this.#terminal), packPoint(at)), at, "set");
+  }
+
+  /** Stops following. Closing twice does nothing, and closing after the terminal is fine. */
+  close(): void {
+    if (this.#handle === null) return;
+    checkOutside(this.#terminal);
+    const handle = this.#handle;
+    this.#handle = null;
+    forgotten.unregister(this.#life);
+    native().symbols.ghostty_tracked_grid_ref_free(handle);
+  }
+
+  [Symbol.dispose](): void {
+    this.close();
+  }
+
+  #open(): Pointer {
+    if (this.#handle === null) throw new GhosttyError("Closed", "this TrackedGridRef is closed");
+    return this.#handle;
   }
 }
 
