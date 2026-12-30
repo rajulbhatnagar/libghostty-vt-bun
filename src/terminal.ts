@@ -2,6 +2,7 @@ import { JSCallback, ptr, toArrayBuffer, type Pointer } from "bun:ffi";
 import type { Rgb } from "./cell.ts";
 import { check, checkFlag, checkInteger, GhosttyError } from "./error.ts";
 import { CURSOR_STYLES, type CursorStyle } from "./cursor.ts";
+import { encodeSnapshot } from "./decoder.ts";
 import { writeDeviceAttributes, type DeviceAttributes } from "./device.ts";
 import { Extras, formatScreen } from "./formatter.ts";
 import * as c from "./generated.ts";
@@ -11,7 +12,7 @@ import { Mode } from "./mode.ts";
 import { SHAPES, type Shape } from "./mouse.ts";
 import * as selecting from "./selection.ts";
 import type { Selection, SelectLineOptions, SelectWordOptions } from "./selection.ts";
-import { copyBytes, encode } from "./text.ts";
+import { copyBytes, decode, encode } from "./text.ts";
 import * as values from "./values.ts";
 
 /** One call into the library that may run callbacks. Calls nest when a callback feeds another terminal. */
@@ -60,6 +61,13 @@ export interface Scrollbar {
 /** What a program is told about your colors, so that it can choose fitting ones. */
 export type ColorScheme = "light" | "dark";
 
+/** What a program wants to tell the person. */
+export interface DesktopNotification {
+  /** Empty if the program gave none. */
+  readonly title: string;
+  readonly body: string;
+}
+
 export interface PasteOptions {
   /** Pastes even what could run a command. `false` if left out. */
   readonly allowUnsafe?: boolean;
@@ -75,9 +83,11 @@ interface Callbacks {
   deviceAttributes: ((terminal: Terminal) => DeviceAttributes | null) | null;
   renderHold: ((terminal: Terminal, held: boolean) => void) | null;
   reset: ((terminal: Terminal) => void) | null;
+  desktopNotification: ((terminal: Terminal, notification: DesktopNotification) => void) | null;
 }
 const NO_CALLBACKS: Readonly<Callbacks> = {
   bell: null, ptyWrite: null, titleChanged: null, size: null, pwdChanged: null, colorScheme: null, deviceAttributes: null, renderHold: null, reset: null,
+  desktopNotification: null,
 };
 
 /** Runs one of the user's callbacks. An error waits for the call into the library to return, because it cannot pass through. */
@@ -114,10 +124,13 @@ const makeNative: Readonly<Record<keyof Callbacks, () => JSCallback>> = {
   renderHold: () => new JSCallback((_terminal: Pointer, _userdata: Pointer, held: boolean) =>
     answer(undefined, (terminal, { renderHold }) => renderHold?.(terminal, held)), c.CALLBACKS.TerminalRenderHoldFn),
   reset: () => new JSCallback(() => answer(undefined, (terminal, { reset }) => reset?.(terminal)), c.CALLBACKS.TerminalResetFn),
+  desktopNotification: () => new JSCallback((_terminal: Pointer, _userdata: Pointer, notification: Pointer) =>
+    answer(undefined, (terminal, { desktopNotification }) => desktopNotification?.(terminal, readNotification(notification))), c.CALLBACKS.TerminalDesktopNotificationFn),
 };
 const OPTIONS = {
   bell: "BELL", ptyWrite: "WRITE_PTY", titleChanged: "TITLE_CHANGED", size: "SIZE", pwdChanged: "PWD_CHANGED",
   colorScheme: "COLOR_SCHEME", deviceAttributes: "DEVICE_ATTRIBUTES", renderHold: "RENDER_HOLD", reset: "RESET",
+  desktopNotification: "DESKTOP_NOTIFICATION",
 } as const;
 const natives: Partial<Record<keyof Callbacks, JSCallback>> = {};
 
@@ -135,6 +148,13 @@ function writeSize(out: Pointer, size: SizeReportSize | null): boolean {
   view.setUint32(at.cell_width, cellWidth, true);
   view.setUint32(at.cell_height, cellHeight, true);
   return true;
+}
+
+function readNotification(notification: Pointer): DesktopNotification {
+  const at = c.TerminalDesktopNotification, view = new DataView(toArrayBuffer(notification, 0, at.SIZE));
+  const text = (string: number): string =>
+    decode(copyBytes(Number(view.getBigUint64(string + c.String.ptr, true)) as Pointer, Number(view.getBigUint64(string + c.String.len, true))));
+  return { title: text(at.title), body: text(at.body) };
 }
 
 function writeColorScheme(out: Pointer, scheme: ColorScheme | null): boolean {
@@ -172,8 +192,23 @@ export let checkOutside: (terminal: Terminal) => void;
 export let lastHandle: (terminal: Terminal) => HandleBox;
 /** Makes `reader` the last to read this terminal's changes. Returns whether it already was. */
 export let claimReader: (terminal: Terminal, reader: object) => boolean;
+/** Makes a Terminal of a native one that nothing else uses. */
+export let adoptTerminal: (handle: Pointer) => Terminal;
 /** Goes up whenever the terminal may have changed. */
 export let changeCount: (terminal: Terminal) => number;
+
+/** For the constructor: the native terminal to use, and not a new one. */
+let adopted: Pointer | null = null;
+
+/** The modes that are on in a new terminal. */
+let onAtFirst: ReadonlySet<Mode> | null = null;
+function modesAtFirst(): ReadonlySet<Mode> {
+  if (onAtFirst === null) {
+    using terminal = new Terminal(1, 1);
+    onAtFirst = new Set(Object.values(Mode).filter((mode) => terminal.mode(mode)));
+  }
+  return onAtFirst;
+}
 
 /** A terminal: it takes the bytes a program prints and keeps the screen they produce. */
 export class Terminal {
@@ -185,10 +220,13 @@ export class Terminal {
   #changes = 0;
   /** The modes that `vt()` always writes out. The library leaves out any that are at this terminal's own default, which the other one may not share. */
   readonly #writtenModes = new Set<Mode>([Mode.WRAPAROUND]);
+  /** It comes from a snapshot, which has defaults of its own that the library does not tell. */
+  readonly #isLoaded: boolean;
   readonly #callbacks: Callbacks = { ...NO_CALLBACKS };
   // The library does not give these back.
   #cursorStyle: Exclude<CursorStyle, "blockHollow"> | null = null;
   #cursorBlink: boolean | null = null;
+  #resizePullScrollback = true;
 
   static {
     callbacksOf = (terminal) => terminal.#callbacks;
@@ -210,6 +248,10 @@ export class Terminal {
       if (terminal.#inCall) throw new GhosttyError("InCallback", "a Terminal cannot be changed or closed inside its own callback, nor can what follows it");
     };
     lastHandle = (terminal) => terminal.#box;
+    adoptTerminal = (handle) => {
+      adopted = handle;
+      return new Terminal(1, 1);
+    };
     claimReader = (terminal, reader) => {
       const same = terminal.#reader === reader;
       terminal.#reader = reader;
@@ -221,8 +263,10 @@ export class Terminal {
   constructor(cols: number, rows: number) {
     checkInteger(cols, 1, 0xffff, "cols");
     checkInteger(rows, 1, 0xffff, "rows");
-    check(native().symbols.ghostty_terminal_new(null, slot, cols, rows), "new Terminal");
-    this.#box = { handle: takeHandle() };
+    this.#isLoaded = adopted !== null;
+    if (adopted === null) check(native().symbols.ghostty_terminal_new(null, slot, cols, rows), "new Terminal");
+    this.#box = { handle: adopted ?? takeHandle() };
+    adopted = null;
     forgotten.register(this.#life, this.#box, this.#life);
   }
 
@@ -330,6 +374,12 @@ export class Terminal {
   onReset(callback: ((terminal: Terminal) => void) | null): void { this.#on("reset", callback); }
 
   /**
+   * Sets what happens when a program asks to show a notification (OSC 9 or OSC 777). Any program can, also one on another
+   * computer, so do not take the text for your own.
+   */
+  onDesktopNotification(callback: ((terminal: Terminal, notification: DesktopNotification) => void) | null): void { this.#on("desktopNotification", callback); }
+
+  /**
    * Types text into the program as a paste, in the form it asked for. The bytes go out through `onPtyWrite`, so set that first.
    *
    * **Text that could run a command by itself throws a `GhosttyError` with the code `"Rejected"`**, and nothing is sent. That is
@@ -424,6 +474,8 @@ export class Terminal {
    * Escape sequences that draw this screen in another terminal, for example after a reconnect. Write them to a new or
    * reset terminal of the same size.
    *
+   * For all of a terminal, history included, use `encodeSnapshot()` if the other side has this library too.
+   *
    * They restore the screen the program draws on, whether or not this one is scrolled: text, styles, links, the cursor
    * position, the modes, and the colors the program changed. They leave out the history, the other screen while a
    * full-screen program runs, the title, and the shape of the cursor. Joined emoji can come apart, or separate ones
@@ -435,19 +487,47 @@ export class Terminal {
   vt(): string {
     const handle = this.#open();
     let modes = "";
-    for (const mode of this.#writtenModes) modes += modeSequence(mode, values.getMode(handle, mode));
     let screen = formatScreen(handle, "active", this, {
       emit: "vt",
       unwrap: this.#wrapsAgain(),
       trim: false,
       extras: Extras.ALL & ~Extras.PALETTE, // All 256 colors would replace the other terminal's own.
     });
+    const written = new Set(this.#writtenModes);
+    if (this.#isLoaded) {
+      for (const mode of Object.values(Mode)) {
+        const on = values.getMode(handle, mode);
+        // Only what the library left out. Twice is not the same as once: with `Mode.ENABLE_MODE3` on, a second `Mode._132_COLUMN` changes the size.
+        if (on !== modesAtFirst().has(mode) && !(SCREEN_MODES as readonly Mode[]).includes(mode) && !screen.includes(modeSequence(mode, on))) written.add(mode);
+      }
+    }
+    // This one goes last. Before the library's own modes, it would let `Mode._132_COLUMN` among them change the size.
+    const last = written.delete(Mode.ENABLE_MODE3) ? modeSequence(Mode.ENABLE_MODE3, values.getMode(handle, Mode.ENABLE_MODE3)) : "";
+    for (const mode of written) modes += modeSequence(mode, values.getMode(handle, mode));
     // The other terminal switches screens when it reads one of these modes. But here they can disagree with the screen in
     // use: after `setMode`, or when a program enters with one and leaves with another. Then the screen counts.
     const on = SCREEN_MODES.filter((mode) => values.getMode(handle, mode));
     if (this.activeScreen === "primary") for (const mode of on) screen = screen.replace(modeSequence(mode, true), ""); // Modes come first, so this is never text.
     else if (on.length === 0) modes += modeSequence(Mode.ALT_SCREEN_SAVE, true);
-    return changedColors(handle) + modes + screen;
+    return changedColors(handle) + modes + screen + last;
+  }
+
+  /**
+   * Saves the whole terminal as bytes: both screens, the history, modes, colors, limits, title, and even a sequence that the
+   * output so far ends in the middle of. A `snapshot.Decoder` loads them, in this library or any other build of the same version.
+   *
+   * They leave out the callbacks, how far it is scrolled, what is selected, `continuationMaxBytes`, and
+   * `resizePullScrollback`. Set those again. `defaultCursorStyle` and `defaultCursorBlink` do come along, but both say `null`
+   * in the loaded terminal, because the library does not give them back.
+   *
+   * It throws a `GhosttyError` with the code `"MidSequence"` if that is not possible right now, because the output so far
+   * ends in the middle of a sequence that was not kept. Try again once `isVtGround` is true, or see `continuationMaxBytes`.
+   *
+   * **Experimental.** The bytes may look different in any version of the library, so do not keep them for a later one.
+   * They hold everything that was printed, passwords included.
+   */
+  encodeSnapshot(): Uint8Array<ArrayBuffer> {
+    return encodeSnapshot(exclusiveHandle(this));
   }
 
   /**
@@ -559,6 +639,20 @@ export class Terminal {
     const packed = values.packLimit(limit, "scrollbackMaxLines");
     values.set(this.#changeable(), "SCROLLBACK_MAX_LINES", packed);
   }
+  /**
+   * Whether a taller window shows rows from the history again, as it does at first. If not, it gets empty rows at the
+   * bottom. Set this to `false` if the program's own terminal has no history, such as the console of Windows. The two would
+   * show different things after a resize.
+   */
+  get resizePullScrollback(): boolean {
+    this.#open();
+    return this.#resizePullScrollback;
+  }
+  set resizePullScrollback(pull: boolean) {
+    const packed = values.packInt(Number(checkFlag(pull, "resizePullScrollback")));
+    values.set(this.#changeable(), "RESIZE_PULL_SCROLLBACK", packed);
+    this.#resizePullScrollback = pull;
+  }
   get scrollbar(): Scrollbar {
     const [total, offset, len] = values.getSizes(this.#open(), "SCROLLBAR", 3) as [number, number, number];
     return { total, offset, len };
@@ -568,6 +662,17 @@ export class Terminal {
 
   /** The output so far does not end in the middle of a character or an escape sequence. */
   get isVtGround(): boolean { return values.getFlag(this.#open(), "VT_GROUND"); }
+  /**
+   * How much of an unfinished character or escape sequence to keep, in bytes. 0, the start value, keeps nothing.
+   *
+   * `encodeSnapshot()` needs that part when the output so far ends in the middle of one, and throws without it. So set
+   * this before the first output. 1 MB is enough for all but large images and clipboards.
+   */
+  get continuationMaxBytes(): number { return values.getSize(this.#open(), "CONTINUATION_MAX_BYTES") ?? 0; }
+  set continuationMaxBytes(limit: number) {
+    const packed = values.packLimit(checkInteger(limit, 0, Number.MAX_SAFE_INTEGER, "continuationMaxBytes"), "continuationMaxBytes");
+    values.set(this.#changeable(), "CONTINUATION_MAX_BYTES", packed);
+  }
   /** Some output was lost to an internal failure, such as running out of memory. It stays true. */
   get didVtProcessingError(): boolean { return values.getFlag(this.#open(), "VT_PROCESSING_ERROR"); }
 

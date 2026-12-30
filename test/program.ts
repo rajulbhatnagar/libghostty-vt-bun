@@ -1,15 +1,15 @@
 // A whole program, to run as it is, bundled, or compiled, from here or with the package. Prints what is in program.txt, then
 // whether it was compiled ahead of time.
-import { Formatter, key, mouse, RenderState, Search, Terminal } from "../src/index.ts";
+import { Formatter, key, mouse, RenderState, Search, snapshot, Terminal } from "../src/index.ts";
 
 using terminal = new Terminal(20, 2);
 using state = new RenderState();
 let bells = 0;
 terminal.onBell(() => bells++);
 terminal.vtWrite("\x1b[1;32mhello\x1b[0m \u4f60\u597d\x07\r\nfrom a program");
-const snapshot = state.update(terminal);
-for (const row of snapshot.dirtyRows()) console.log(row.cells().map((cell) => cell.text).join(""));
-console.log(JSON.stringify({ bells, bold: snapshot.rows[0]!.cell(0).style.bold, fg: snapshot.rows[0]!.cell(0).style.fgColor }));
+const seen = state.update(terminal);
+for (const row of seen.dirtyRows()) console.log(row.cells().map((cell) => cell.text).join(""));
+console.log(JSON.stringify({ bells, bold: seen.rows[0]!.cell(0).style.bold, fg: seen.rows[0]!.cell(0).style.fgColor }));
 const answers: string[] = [];
 terminal.onPtyWrite((_, data) => answers.push(new TextDecoder().decode(data).slice(1)));
 terminal.vtWrite("\x1b[6n\r\n\x1b]2;title\x07last");
@@ -30,6 +30,11 @@ console.log(JSON.stringify({
   mouse: show(pointer.setTrackingMode("normal").setFormat("sgr").encode({ button: "left", position: { x: 0, y: 0 } })),
   pasted: answers[0], found: search.selectNext()?.selection.text(), word: terminal.selectWord(terminal.gridRef({ space: "screen", x: 0, y: 0 }))?.text(),
 }));
+const saved = terminal.encodeSnapshot(), loading = new snapshot.Decoder(saved).ready();
+using copy = loading.terminal;
+while (loading.next() !== null);
+copy.scrollViewport("top"); // Where it was scrolled to is not in a snapshot.
+console.log(JSON.stringify({ loaded: copy.title, same: copy.text() === terminal.text(), usable: snapshot.readyLength(saved) < saved.length, end: loading.sourceOffset === saved.length }));
 // Built-in objects are read-only only in a program compiled ahead of time.
 let aot = false;
 try {

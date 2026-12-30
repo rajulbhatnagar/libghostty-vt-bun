@@ -10,6 +10,7 @@ Unofficial [Bun](https://bun.com) bindings for [libghostty-vt](https://lib.ghost
 - `Formatter`, `text()`, and `vt()`: export as text, escape sequences, or HTML
 - `key`, `mouse`, `focus`, and `paste`: turn what a person does into the bytes a program expects
 - `Selection`, `SelectionGesture`, and `Search`: select, copy, and find text, history included
+- `encodeSnapshot()` and `snapshot`: save a whole terminal as bytes, and load it again. **Experimental**
 
 **Platforms:** Mac, Linux with glibc or musl, and Windows, each on x64 and arm64. A platform counts as supported once every test passes on it, and [the latest runs](https://github.com/rajulbhatnagar/libghostty-vt-bun/actions/workflows/test.yml) show that for each.
 
@@ -56,6 +57,7 @@ const child = Bun.spawn(["bash"], {
 });
 terminal.onPtyWrite((_, data) => child.terminal?.write(data)); // programs ask questions, such as where the cursor is
 terminal.onTitleChanged(() => console.log(terminal.title));
+terminal.onDesktopNotification((_, { title, body }) => console.log(title, body));
 ```
 
 ### History
@@ -63,6 +65,7 @@ terminal.onTitleChanged(() => console.log(terminal.title));
 ```ts
 terminal.scrollbackMaxBytes = 50_000_000;
 terminal.scrollbackMaxLines = 10_000;
+terminal.resizePullScrollback = false; // a taller window gets empty rows, not rows from the history
 terminal.scrollViewport({ delta: -5 }); // or "top", "bottom", { row: 100 }, { deltaPrompt: -1 }
 terminal.gridRef({ space: "screen", x: 0, y: 0 }).text; // the oldest line still kept
 ```
@@ -83,6 +86,31 @@ formatter.format();
 ```
 
 Write `vt()` to a new or reset terminal of the same size. It restores text, styles, links, modes, the cursor's position, and the colours the program changed. It leaves out the history, the shell's screen while a full-screen program runs, the title, and the cursor's shape. If more output is to follow in the new terminal, call it while `isVtGround` is true: output that stops in the middle of an escape sequence would go on as text there.
+
+### Save and load a whole terminal
+
+**Experimental: the bytes may look different in any version of libghostty-vt.** Load them with the version that made them, and do not keep them for a later one.
+
+```ts
+import { snapshot } from "libghostty-vt-bun";
+
+terminal.continuationMaxBytes = 1_000_000; // before the first output: see below
+const bytes = terminal.encodeSnapshot();   // both screens, history, modes, colours, title, limits
+
+const copy = new snapshot.Decoder(bytes).decode(); // a new Terminal, all at once
+
+// Or the screen first, and the history after it, from the newest to the oldest:
+using loading = new snapshot.Decoder(bytes).ready();
+draw(loading.terminal);                    // it can be shown, written to, and resized from here on
+while (loading.next() !== null);           // or one call at a time, from a timer. null: complete, and undamaged
+```
+
+- **To send the screen before the rest,** `snapshot.readyLength(bytes)` says how many bytes `ready()` needs. That is 70 KB of 15 MB for a terminal with 64,000 rows.
+- **`encodeSnapshot()` throws a `GhosttyError` with the code `"MidSequence"` when it is not possible right now,** because the output so far ends in the middle of an escape sequence. Try again once `isVtGround` is true. With `continuationMaxBytes` set, the unfinished part is kept and saved too, so this happens only for longer ones.
+- **Damaged, cut off, or foreign bytes throw** `"InvalidValue"`. What `next()` loaded before that stays good. The checksums find accidents, not forgeries, so load only what comes from a program you trust.
+- **Not saved:** callbacks, how far it is scrolled, the selection, `continuationMaxBytes`, and `resizePullScrollback`. Set them again.
+- The official WebAssembly file of the same version loads these snapshots, and the other way round. **One gap in the library: a snapshot made by WebAssembly loses its links here** where only one or two are close together. The text stays. Snapshots made here keep theirs everywhere.
+- A snapshot holds everything that was printed, passwords included.
 
 ### Keys, mouse, and paste
 
@@ -135,6 +163,7 @@ bun run check              # types only
 bun run check:generated    # src/generated.ts is what the library's source gives
 bun run check:notices      # so are the licences in THIRD-PARTY-NOTICES.txt
 bun test/bench.ts          # speed
+bun test/bench-snapshot.ts # speed and memory of saving and loading 64 MiB of history
 ```
 
 `build:library` makes two files in `prebuilds/<platform>/`: the library, and a small helper from [native/helper.c](native/helper.c). Bun cannot pass a C struct by value, and the helper does that for nine functions. The library is built from the libghostty-vt 1.1.0 source in about 3 minutes, after a check of its signature. For Windows it is the official file from the same signed release. None of these files is in git.
@@ -151,7 +180,7 @@ The names are `darwin-arm64`, `darwin-x64`, `linux-arm64`, `linux-x64`, `linux-a
 
 [The workflow](.github/workflows/test.yml) builds all of them and the packages, runs every test on each platform, and installs the packages there.
 
-The tests replay [recordings](test/recordings) of a shell, `less`, `vim`, and `tmux`, and compare every cell with the official WebAssembly build of the library, and so do the tests of keys, mouse, paste, selection, and search. One test drives the real `vim`, and is skipped where there is none, and on Windows. `fetch:wasm` downloads that and checks its signature. `bun scripts/record.ts` makes new recordings.
+The tests replay [recordings](test/recordings) of a shell, `less`, `vim`, and `tmux`, and compare every cell with the official WebAssembly build of the library, and so do the tests of keys, mouse, paste, selection, and search. Snapshots go from each library to the other. One test drives the real `vim`, and is skipped where there is none, and on Windows. `fetch:wasm` downloads that and checks its signature. `bun scripts/record.ts` makes new recordings.
 
 ### The packages
 

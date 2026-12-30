@@ -55,6 +55,19 @@ describe("answers and callbacks", () => {
     expect(terminal.title).toBe("");
   });
 
+  test("a notification, from both sequences that ask for one", () => {
+    using terminal = new Terminal(20, 4);
+    const shown: unknown[] = [];
+    terminal.vtWrite("\x1b]9;nobody listens\x07");
+    terminal.onDesktopNotification((from, notification) => { expect(from).toBe(terminal); shown.push(notification); });
+    terminal.vtWrite("\x1b]9;caf\u00e9 is open\x07\x1b]777;notify;Build;done \u4f60\x1b\\");
+    Bun.gc(true);
+    expect(shown).toEqual([{ title: "", body: "caf\u00e9 is open" }, { title: "Build", body: "done \u4f60" }]);
+    terminal.onDesktopNotification(null);
+    terminal.vtWrite("\x1b]9;late\x07");
+    expect(shown.length).toBe(2);
+  });
+
   test("the size, when a program asks", () => {
     using terminal = new Terminal(80, 24);
     const answers: string[] = [];
@@ -106,6 +119,21 @@ describe("history and scrolling", () => {
     expect(terminal.scrollbar.offset).toBe(0);
     terminal.scrollViewport("bottom");
     expect(terminal.text()).toEndWith("\nmore");
+  });
+
+  test("a taller window takes rows from the history, or not", () => {
+    for (const pull of [true, false]) {
+      using terminal = lines(30);
+      expect(terminal.resizePullScrollback).toBe(true);
+      terminal.resizePullScrollback = pull;
+      terminal.reset();
+      expect(terminal.resizePullScrollback).toBe(pull); // A reset leaves it.
+      terminal.vtWrite(Array.from({ length: 30 }, (_, i) => `line ${i}`).join("\r\n"));
+      terminal.resize(20, 6);
+      expect([terminal.scrollbackRows, terminal.text()]).toEqual(pull
+        ? [24, "line 24\nline 25\nline 26\nline 27\nline 28\nline 29"]
+        : [26, "line 26\nline 27\nline 28\nline 29"]);
+    }
   });
 
   test("a RenderState shows the scrolled view, and no cursor when it is out of sight", () => {
