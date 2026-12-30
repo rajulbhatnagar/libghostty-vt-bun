@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
 import { dlopen } from "bun:ffi";
-import { join } from "node:path";
 import * as generated from "../src/generated.ts";
 import { FIRST, SECOND } from "../src/generated.ts";
+import { nativeFiles } from "../src/platform.ts";
 import type { Type } from "../scripts/surface.ts";
 
-const library = join(import.meta.dir, "..", "prebuilds", "linux-x64", "libghostty-vt.so");
+const { library } = nativeFiles();
 const about = dlopen(library, { ghostty_type_json: FIRST.ghostty_type_json, ghostty_version: FIRST.ghostty_version }).symbols;
 const { types } = JSON.parse(String(about.ghostty_type_json())) as { types: Record<string, Type> };
 

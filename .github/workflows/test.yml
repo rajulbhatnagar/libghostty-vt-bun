@@ -1,0 +1,128 @@
+# Builds the native files for every platform, and runs the same tests on each. Publishes nothing and needs no secret.
+name: Test
+on:
+  push:
+  pull_request:
+
+# Read-only, also for a pull request from a fork, whose code runs here.
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  BUN_VERSION: 1.5.0
+  ZIG: zig-x86_64-linux-0.17.0
+  ZIG_SHA256: 1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  source:
+    # A branch of this repository is tested when it is pushed. A second run for its pull request would be the same.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    name: Types and generated code
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: bun install --frozen-lockfile
+      - run: bun run check
+      - run: bun run check:generated
+
+  build:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    name: Build ${{ matrix.platform }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [darwin-arm64, darwin-x64, linux-arm64, linux-x64, linux-arm64-musl, linux-x64-musl, win32-arm64, win32-x64]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - name: Zig, from the cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/zig
+          key: ${{ env.ZIG }}
+      - name: Zig
+        run: |
+          mkdir -p ~/zig && cd ~/zig
+          [ -f "$ZIG.tar.xz" ] || curl --fail --silent --show-error --location --retry 5 --remote-name "https://ziglang.org/download/0.17.0/$ZIG.tar.xz"
+          echo "$ZIG_SHA256  $ZIG.tar.xz" | sha256sum --check
+          tar -xf "$ZIG.tar.xz" --directory "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$ZIG" >> "$GITHUB_PATH"
+      - run: bun run build:library ${{ matrix.platform }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: prebuilds-${{ matrix.platform }}
+          path: prebuilds/*/
+          if-no-files-found: error
+          retention-days: 7
+
+  test:
+    needs: build
+    # Also when one build failed, so that the other platforms are still tested.
+    if: ${{ !cancelled() && needs.build.result != 'skipped' }}
+    name: Test ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: darwin-arm64, runner: macos-15 }
+          - { platform: darwin-x64, runner: macos-15-intel }
+          - { platform: linux-arm64, runner: ubuntu-24.04-arm }
+          - { platform: linux-x64, runner: ubuntu-24.04 }
+          - { platform: linux-arm64-musl, runner: ubuntu-24.04-arm, alpine: true }
+          - { platform: linux-x64-musl, runner: ubuntu-24.04, alpine: true }
+          - { platform: win32-arm64, runner: windows-11-arm }
+          - { platform: win32-x64, runner: windows-2025 }
+    env:
+      PLATFORM: ${{ matrix.platform }}
+      # In front of each command that has to run in Alpine. The image is Bun's own, for x64 and arm64.
+      IN: ${{ matrix.alpine && 'docker run --rm --volume .:/repo --workdir /repo oven/bun:1.5.0-alpine@sha256:7e147893b5d516a55e86dddb9e2613c9ff255533f43d88ae870f5fc86e897645' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: prebuilds-*
+          path: prebuilds
+          merge-multiple: true
+      - name: Bun runs as ${{ matrix.platform }}
+        run: |
+          is=$($IN bun -p '(await import("./src/platform.ts")).currentPlatform()' | tr -d '\r')
+          echo "$is"
+          [ "$is" = "$PLATFORM" ]
+      - run: bun install --frozen-lockfile
+      - run: bun run fetch:wasm
+      - name: Tests with the JIT
+        run: $IN bun test --timeout 60000
+      - name: Tests compiled ahead of time
+        if: ${{ !cancelled() }}
+        run: $IN bun test --aot --timeout 60000
+      # Last, so that a build that came out differently is still tested. A missing file fails here too.
+      - name: The native files are the recorded ones
+        if: ${{ !cancelled() }}
+        run: bun run check:library
