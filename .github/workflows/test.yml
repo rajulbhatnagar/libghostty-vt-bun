@@ -1,9 +1,11 @@
 # Builds the native files for every platform and the packages from them, and runs the same tests on each. Then it installs the
-# packages on each. Publishes nothing and needs no secret.
+# packages on each. Publishes nothing and needs no secret. release.yml runs it too, for a version tag.
 name: Test
 on:
   push:
+    branches: ["**"] # Not tags: release.yml has the tests run for those.
   pull_request:
+  workflow_call:
 
 # Read-only, also for a pull request from a fork, whose code runs here.
 permissions:
@@ -115,7 +117,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { platform: darwin-arm64, runner: macos-15 }
+          - { platform: darwin-arm64, runner: macos-26 }
           - { platform: darwin-x64, runner: macos-15-intel }
           - { platform: linux-arm64, runner: ubuntu-24.04-arm, glibc: true }
           - { platform: linux-x64, runner: ubuntu-24.04, glibc: true }
@@ -173,3 +175,11 @@ jobs:
           else
             bun scripts/try-package.ts package
           fi
+      # Only when all of the above has passed. A release needs it from every platform, and uploads only these files.
+      - run: bun scripts/release.ts tested package tested "$PLATFORM"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tested-${{ matrix.platform }}
+          path: tested/
+          if-no-files-found: error
+          retention-days: 7

@@ -171,6 +171,8 @@ The main package, `libghostty-vt-bun`, lists the others as optional dependencies
 
 Each run of the workflow also keeps the packages it made for a week, as the artifact `package`.
 
+To publish them, see [Releasing](docs/RELEASING.md). A version tag has [another workflow](.github/workflows/release.yml) run the same tests and upload the tested packages to npm, where the owner approves them.
+
 ## A new version of the library
 
 `src/generated.ts` holds the library's functions, constants, and struct layouts. A script writes it from the library's own source, for the functions marked "First" or "Second" in [Surface](docs/SURFACE.md). Do not edit it by hand.
@@ -205,6 +207,7 @@ To use a library of your own, call `loadLibrary(path)` before anything else.
 ## More
 
 - [The plan](docs/PLAN.md): what to build, in what order, and what is still undecided
+- [Releasing](docs/RELEASING.md): how a version gets to npm
 - [Surface](docs/SURFACE.md): every library function, marked first, later, or never
 - [Trial](docs/trial.md): the measurements behind the plan
 

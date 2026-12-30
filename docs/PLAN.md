@@ -248,7 +248,7 @@ A frame at 60 Hz is 16,700 us. The slowest case found was a screen full of famil
 - **Dropped: xterm.js (step 3).** It is another engine, so a difference would say something about Ghostty's engine, not about these bindings. The WebAssembly file finds every bindings bug it could.
 - **Memory and misuse:** thousands of terminals with callbacks, closed and forgotten. Each mistake in section 5 runs in its own process and must throw, not crash.
 
-GitHub runners cover all of it: `ubuntu-24.04`, `ubuntu-24.04-arm`, `macos-15`, `macos-15-intel`, `windows-2025`, `windows-11-arm`, with Alpine containers for musl. These are standard runners, free for a public repository. [The workflow](../.github/workflows/test.yml) builds every file on Linux, then runs the same tests on each platform. It has read-only permissions, no secrets, and every action pinned to a commit (step 4). It also makes the packages and installs them on each platform, on Linux in a container that has nothing else and no network (step 5).
+GitHub runners cover all of it: `ubuntu-24.04`, `ubuntu-24.04-arm`, `macos-26`, `macos-15-intel`, `windows-2025`, `windows-11-arm`, with Alpine containers for musl. These are standard runners, free for a public repository. [The workflow](../.github/workflows/test.yml) builds every file on Linux, then runs the same tests on each platform. It has read-only permissions, no secrets, and every action pinned to a commit (step 4). It also makes the packages and installs them on each platform, on Linux in a container that has nothing else and no network (step 5).
 
 ## 9. Packaging and versions
 
@@ -261,7 +261,9 @@ Nine packages with the same version. `bun run package` makes them, and stops if 
 
 All have the licence and `THIRD-PARTY-NOTICES.txt`.
 
-- **The eight are published first, the main one last.** An install of the main one in between would lack its native files, with only a warning.
+- **The eight are published first, the main one last.** An install of the main one in between would lack its native files, with only a warning. With Bun it would stay so: the lockfile remembers that there was none (step 6).
+- **A version tag uploads, the owner approves.** [A workflow](../.github/workflows/release.yml) runs the tests for the tag, uploads the very files they ran with as staged releases, and stops there. It signs in with GitHub's own short-lived proof, so there is no npm token. [Releasing](RELEASING.md) has the steps (step 6).
+- **The workflow notes what it has uploaded.** It may upload but may not ask npm what is staged, so a second attempt could not tell otherwise (step 6).
 - **`package.json` in the repository does not list the eight.** `bun install` would look for a version that is not published yet. The build adds them.
 - **Each `require` of a platform package is inside a `try`.** Otherwise the bundler stops at those that are not installed. Ahead of time, Bun still warns about the one for the other C library on Linux, and no way around that was found.
 
@@ -288,7 +290,7 @@ Sizes are rough lines with tests, not counting generated code.
 | 3 | **Done.** Rest of the first release, with the helper | Every cell matches WebAssembly on recorded programs, and the round trip passes. Stale references throw | 1,000 planned, 2,800 as built |
 | 4 | **Done.** Other platforms, Mac arm64 first | Same tests on all eight, and a compiled program runs on each | 700 planned, 500 as built |
 | 5 | **Done.** Automation and packaging, nothing published | The packages install and work on a clean machine | 300 planned, 350 as built |
-| 6 | Settle section 10, then publish 0.1.0 | The library's notices ship with its files, name question asked, and the owner publishes | - |
+| 6 | The release workflow is **done**. Left: settle section 10, then publish 0.1.0 | Every refusal is a test. The library's notices ship with its files, name question asked, and the owner approves on npm | 550 as built |
 | 7 | **Done, before 5 and 6.** Keys, mouse, paste, selection, search | A test drives `vim` using only this package. Every encoder matches WebAssembly. Stale selections throw | 900 planned, 3,000 as built |
 
 Stop after step 1 if the interface feels wrong.
