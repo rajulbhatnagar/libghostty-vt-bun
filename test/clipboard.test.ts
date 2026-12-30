@@ -135,10 +135,10 @@ describe("a program asks to read the clipboard", () => {
     opened.terminal.vtWrite(`\x1b]52;c;?${BEL}\x1b]52;p;?${BEL}\x1b]52;s;?${BEL}`);
     opened.terminal.vtWrite(kittyRead("text/html image/png", `:loc=primary:name=${base64("vim")}`) + kittyRead(".") + kittyRead(". text/plain"));
     Bun.gc(true);
-    const text = { mimes: ["text/plain"], list: false, name: "" };
+    const text = { mimes: ["text/plain"], list: false, name: "", granted: false };
     expect(reads).toEqual([
       { ...text, location: "standard" }, { ...text, location: "primary" }, { ...text, location: "selection" },
-      { location: "primary", mimes: ["text/html", "image/png"], list: false, name: "vim" },
+      { location: "primary", mimes: ["text/html", "image/png"], list: false, name: "vim", granted: false },
       { ...text, location: "standard", mimes: [], list: true }, { ...text, location: "standard", list: true },
     ]);
   });

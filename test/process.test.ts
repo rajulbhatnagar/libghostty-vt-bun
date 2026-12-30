@@ -47,14 +47,16 @@ describe.each(["JIT", "AOT"] as const)("in its own process, %s", (mode) => {
     ["small array shrunk in bell", "0 left, screen abtail"],
     ["large array shrunk in bell", "0 left, screen abtail"],
     ["large array given away in bell", "0 left, screen abtail"],
-    ["everything after close", `${Array(34 + 31 + 7).fill("Closed").join()}`],
-    ["changes in every callback", `${34 * 13} and ${34}: InCallback`],
+    ["small array shrunk while it is written until a boundary", "no error, 0 left, screen abtail"],
+    ["large array given away while it is written until a boundary", "InvalidValue, 0 left, screen abtail"],
+    ["everything after close", `${Array(50 + 41 + 7).fill("Closed").join()}`],
+    ["changes in every callback", "15,1,8 times, progress,status,prompt,window,unknown,enquiry,version,paste: InCallback"],
     ["stale references", "Stale,Stale,Stale,Stale,Stale,Closed"],
     ["reference to freed history", "Stale, after the library freed its memory"],
     ["reference kept from one callback to the next", "l,Stale,Stale,no error"],
     ["bad points", Array(12).fill("InvalidValue").join()],
     ["bad scrolling", Array(9).fill("InvalidValue").join()],
-    ["bad values", Array(32).fill("InvalidValue").join()],
+    ["bad values", Array(51).fill("InvalidValue").join()],
     ["bad answers to a size query", "InvalidValue,InvalidValue,InvalidValue,no error"],
     ["values that close the terminal while they are read", "Closed,Closed,Closed,Closed"],
     ["formatter misuse", "Closed,Closed,Closed,no error,Closed,InvalidValue,InvalidValue,InvalidValue,InvalidValue,InvalidValue"],
@@ -72,7 +74,7 @@ describe.each(["JIT", "AOT"] as const)("in its own process, %s", (mode) => {
     ["bad values for helpers", Array(47).fill("InvalidValue").join()],
     ["colors that a library is built without", Array(5).fill("Unsupported").join()],
     ["helpers in every callback", '5 times [{"kind":"changeWindowTitle","title":"inside"},{"kind":"fg256","index":9},{"length":1,"width":2},{"r":255,"g":0,"b":0},256,1,"1.1.0"], then end'],
-    ["events that close things while they are read", Array(7).fill("Closed").join()],
+    ["events that close things while they are read", Array(9).fill("Closed").join()],
     ["an event from inside another", "[A a [65;30;97;1;0;1_"],
     ["snapshots after close", "36 Closed, no error, alternate"],
     ["loading in its own terminal's callbacks", "InCallback,no error,no error,Closed, other"],
@@ -122,6 +124,12 @@ describe.each(["JIT", "AOT"] as const)("in its own process, %s", (mode) => {
     console.log(`${mode}: ${freed} of 3,500 forgotten parsers freed, ${before} MB before, ${after} MB after`);
     expect(freed).toBeGreaterThan(3400);
     expect(after - before).toBeLessThan(30);
+  }, 60_000);
+
+  test("5,000 terminals with every callback for what a program tells, pastes of several kinds, and overscan do not grow memory", () => {
+    const { before, after } = JSON.parse(outcome("5000 of everything a program can tell").out);
+    console.log(`${mode}: ${before} MB before 5,000 terminals that are told everything, ${after} MB after`);
+    expect(after - before).toBeLessThan(15);
   }, 60_000);
 
   test("terminals forgotten with a clipboard question open are freed", () => {

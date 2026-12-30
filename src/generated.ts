@@ -52,6 +52,10 @@ export const FIRST_BY_VALUE = {
 /** Functions marked "Second" in docs/SURFACE.md. */
 export const SECOND = {
   ghostty_terminal_point_from_grid_ref: { args: ["ptr", "ptr", "i32", "ptr"], returns: "i32" }, // GhosttyResult (GhosttyTerminal terminal, const GhosttyGridRef* ref, GhosttyPointTag tag, GhosttyPointCoordinate* out)
+  ghostty_terminal_vt_write_until: { args: ["ptr", "ptr", "usize", "u32", "ptr"], returns: "i32" }, // GhosttyResult (GhosttyTerminal terminal, const uint8_t* data, size_t len, uint32_t boundaries, GhosttyTerminalWriteStop* out)
+  ghostty_terminal_continuation_buf: { args: ["ptr", "ptr", "usize", "ptr"], returns: "i32" }, // GhosttyResult (GhosttyTerminal terminal, uint8_t* buf, size_t buf_len, size_t* out_written)
+  ghostty_terminal_compression_activity: { args: ["ptr", "ptr"], returns: "i32" }, // GhosttyResult (GhosttyTerminal terminal, uint64_t* out_activity)
+  ghostty_terminal_compress: { args: ["ptr", "i32", "ptr"], returns: "i32" }, // GhosttyResult (GhosttyTerminal terminal, GhosttyTerminalCompressionMode mode, GhosttyTerminalCompressionResult* out_result)
   ghostty_tracked_grid_ref_free: { args: ["ptr"], returns: "void" }, // void (GhosttyTrackedGridRef ref)
   ghostty_tracked_grid_ref_has_value: { args: ["ptr"], returns: "bool" }, // bool (GhosttyTrackedGridRef ref)
   ghostty_tracked_grid_ref_point: { args: ["ptr", "i32", "ptr"], returns: "i32" }, // GhosttyResult (GhosttyTrackedGridRef ref, GhosttyPointTag tag, GhosttyPointCoordinate* out_point)
@@ -113,6 +117,9 @@ export const SECOND = {
   ghostty_terminal_paste: { args: ["ptr", "ptr", "ptr"], returns: "i32" }, // GhosttyResult (GhosttyTerminal terminal, const GhosttyPaste* paste, bool* out_pasted)
   ghostty_paste_is_safe: { args: ["ptr", "usize"], returns: "bool" }, // bool (const char* data, size_t len)
   ghostty_paste_encode: { args: ["ptr", "usize", "bool", "ptr", "usize", "ptr"], returns: "i32" }, // GhosttyResult (char* data, size_t data_len, bool bracketed, uint8_t* buf, size_t buf_len, size_t* out_written)
+  ghostty_color_scheme_report_encode: { args: ["i32", "ptr", "usize", "ptr"], returns: "i32" }, // GhosttyResult (GhosttyColorScheme scheme, uint8_t* buf, size_t buf_len, size_t* out_written)
+  ghostty_mode_report_encode: { args: ["u16", "i32", "ptr", "usize", "ptr"], returns: "i32" }, // GhosttyResult (GhosttyMode mode, GhosttyModeReportState state, uint8_t* buf, size_t buf_len, size_t* out_written)
+  ghostty_size_report_encode: { args: ["i32", "ptr", "ptr", "usize", "ptr"], returns: "i32" }, // GhosttyResult (GhosttySizeReportStyle style, const GhosttySizeReportSize* size, uint8_t* buf, size_t buf_len, size_t* out_written)
   ghostty_osc_new: { args: ["ptr", "ptr"], returns: "i32" }, // GhosttyResult (const GhosttyAllocator* allocator, GhosttyOscParser* parser)
   ghostty_osc_free: { args: ["ptr"], returns: "void" }, // void (GhosttyOscParser parser)
   ghostty_osc_reset: { args: ["ptr"], returns: "void" }, // void (GhosttyOscParser parser)
@@ -664,6 +671,15 @@ export const MimeReader = {
   SIZE: 16,
   read: 0, // const function*
   userdata: 8, // opaque*
+} as const;
+
+/** GhosttyModeReportState */
+export const ModeReportState = {
+  NOT_RECOGNIZED: 0,
+  SET: 1,
+  RESET: 2,
+  PERMANENTLY_SET: 3,
+  PERMANENTLY_RESET: 4,
 } as const;
 
 /** GhosttyMouseAction */
@@ -1300,6 +1316,15 @@ export const SizeReportSize = {
   cell_height: 8, // u32
 } as const;
 
+/** GhosttySizeReportStyle */
+export const SizeReportStyle = {
+  MODE_2048: 0,
+  CSI_14_T: 1,
+  CSI_16_T: 2,
+  CSI_18_T: 3,
+  CSI_19_T: 4,
+} as const;
+
 /** GhosttySnapshotDecoderData */
 export const SnapshotDecoderData = {
   INVALID: 0,
@@ -1381,6 +1406,30 @@ export const SurfacePosition = {
   SIZE: 16,
   x: 0, // f64
   y: 8, // f64
+} as const;
+
+/** GhosttyTerminalBoundary */
+export const TerminalBoundary = {
+  GROUND: 1,
+  APC_START: 2,
+  APC_END: 4,
+  DCS_START: 8,
+  DCS_END: 16,
+  OSC_START: 32,
+  OSC_END: 64,
+} as const;
+
+/** GhosttyTerminalCompressionMode */
+export const TerminalCompressionMode = {
+  INCREMENTAL: 0,
+  FULL: 1,
+} as const;
+
+/** GhosttyTerminalCompressionResult */
+export const TerminalCompressionResult = {
+  UNSUPPORTED: 0,
+  PENDING: 1,
+  COMPLETE: 2,
 } as const;
 
 /** GhosttyTerminalData */
@@ -1651,6 +1700,28 @@ export const TerminalSemanticPrompt = {
   error: 32, // GhosttyString
 } as const;
 
+/** GhosttyTerminalStringEnd */
+export const TerminalStringEnd = {
+  ST_ESC: 0,
+  ST_C1: 1,
+  CANCELLED: 2,
+  ABORTED: 3,
+  BEL: 4,
+} as const;
+
+/** GhosttyTerminalStringIntroducer */
+export const TerminalStringIntroducer = {
+  ESC: 0,
+  C1: 1,
+} as const;
+
+/** GhosttyTerminalStringKind */
+export const TerminalStringKind = {
+  APC: 0,
+  DCS: 1,
+  OSC: 2,
+} as const;
+
 /** GhosttyTerminalUnknownOscSequence, a struct: its size, then where each field starts, in bytes. */
 export const TerminalUnknownOscSequence = {
   SIZE: 32,
@@ -1685,6 +1756,18 @@ export const TerminalUnknownStringSequence = {
   SIZE: 24,
   truncated: 0, // bool
   content: 8, // GhosttyString
+} as const;
+
+/** GhosttyTerminalWriteStop, a struct: its size, then where each field starts, in bytes. */
+export const TerminalWriteStop = {
+  SIZE: 40,
+  size: 0, // u64
+  consumed: 8, // u64
+  reached: 16, // u32
+  kind: 20, // GhosttyTerminalStringKind
+  introducer: 24, // GhosttyTerminalStringIntroducer
+  end: 28, // GhosttyTerminalStringEnd
+  byte: 32, // u8
 } as const;
 
 /** GhosttyWriter, a struct: its size, then where each field starts, in bytes. */

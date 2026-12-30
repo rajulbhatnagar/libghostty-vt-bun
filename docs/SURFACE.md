@@ -6,22 +6,22 @@ Counted from the libghostty-vt 1.1.0 headers: **216 functions, 87 enums, 63 stru
 
 | Group | Functions | First | Second | Later | Never | Why |
 |---|---:|---:|---:|---:|---:|---|
-| Terminal: create, feed, resize, settings | 18 | 9 | 2 | 5 | 2 | First release needs 9. Resumable writes and background compression wait for a user. |
-| Screen and cells | 43 | 22 | 5 | 14 | 2 | The core of the package, with single-cell lookups. References that follow a cell come second. Image drawing calls, split updates and `get_multi` wait. Style helpers are plain JavaScript. |
+| Terminal: create, feed, resize, settings | 18 | 9 | 6 | 0 | 3 | First release needs 9. Writing up to a boundary, the unfinished sequence, and compressing came with step 11. |
+| Screen and cells | 43 | 22 | 5 | 5 | 11 | The core of the package, with single-cell lookups. References that follow a cell come second. Image drawing calls wait. Split updates, `get_multi`, and calls for each cell gain nothing here: see below. Style helpers are plain JavaScript. |
 | Text, VT and HTML export | 7 | 4 | 0 | 0 | 3 | The caller-buffer call covers everything. Output includes history unless a selection is set. The allocating and streaming forms are never needed. |
 | Selection | 19 | 0 | 19 | 0 | 0 | Needed only for a UI with a mouse. |
 | Search | 10 | 0 | 10 | 0 | 0 | Finding text in history. |
 | Key, mouse, focus and paste input | 44 | 0 | 32 | 0 | 12 | Driving a program needs it. The getters are never bound: they return what JavaScript just set. |
-| Replies: colour scheme, size, modes | 3 | 0 | 0 | 3 | 0 | Stand-alone encoders. A terminal writes these replies itself, but colour scheme and size only once their callbacks are set. Reading and setting modes is in the first release through `terminal_get` and `terminal_set`. |
+| Replies: colour scheme, size, modes | 3 | 0 | 3 | 0 | 0 | Stand-alone encoders, for telling a program that something changed when it has not asked. A terminal answers questions itself, but about colour scheme and size only once their callbacks are set. |
 | OSC and SGR parsing | 17 | 0 | 12 | 0 | 5 | For a sequence without a terminal around it. The 5 are for languages that cannot read a struct, or not needed because every attribute is read at once. |
-| Snapshot | 12 | 0 | 8 | 1 | 3 | Saving a terminal and loading it again. Marked experimental: the byte format may change in any release. |
+| Snapshot | 12 | 0 | 8 | 0 | 4 | Saving a terminal and loading it again. Marked experimental: the byte format may change in any release. |
 | Kitty graphics | 17 | 0 | 0 | 17 | 0 | Useless without a renderer. Bind if someone asks. |
 | Colour and Unicode helpers | 13 | 0 | 10 | 0 | 3 | Themes, palettes, contrast, and how wide text is. Two are plain JavaScript here, because that is faster. |
 | System hooks | 2 | 0 | 0 | 2 | 0 | Log and PNG hooks. Process-wide settings, so they need care. |
 | Version and layout manifest | 4 | 3 | 0 | 0 | 1 | Load-time checks depend on these. |
 | Allocator | 2 | 0 | 0 | 0 | 2 | Never. A JavaScript allocator called from native code adds risk and gains nothing. The caller-buffer calls avoid `ghostty_free`. |
 | WebAssembly only | 5 | 0 | 0 | 0 | 5 | Never. Not in the native library. |
-| **Total** | **216** | **38** | **98** | **42** | **38** | |
+| **Total** | **216** | **38** | **105** | **24** | **49** | |
 
 ## Callbacks
 
@@ -29,8 +29,8 @@ Counted from the libghostty-vt 1.1.0 headers: **216 functions, 87 enums, 63 stru
 |---|---|
 | First (4) | Reply to the program (`write_pty`), bell, title changed, size query |
 | Second (8) | Folder changed, colour scheme query, device attributes, render hold, reset, notification, clipboard read and write |
-| When someone asks (5) | Progress, program status, shell prompt marks, unknown sequence, window resize |
-| Needs the C helper (3) | Version query and enquiry. Their callbacks return a struct by value, which a Bun callback cannot do. Unset, the library reports "libghostty" for the first and sends nothing for the second. The reader that `terminal_paste` takes its data from is handed a struct by value, which a Bun callback cannot take either, so that one is in the helper (step 7) |
+| Second, with step 11 (5) | Progress, program status, shell prompt marks, unknown sequence, window resize |
+| Second, through the C helper (3) | Version query and enquiry (step 11). They return a struct by value, which a Bun callback cannot do. So the function in the helper asks a Bun callback for an address and a length, and returns those. Unset, the library reports "libghostty" for the first and sends nothing for the second. The reader that `terminal_paste` takes its data from is handed a struct by value, which a Bun callback cannot take either |
 | Never (11) | 4 allocator, 2 reader and writer, 2 clipboard replies as bound types (the binding calls them), 3 process-wide hooks unless images are added |
 
 ## Names, next to the Rust bindings
@@ -64,6 +64,13 @@ The interface follows [libghostty-rs](https://github.com/uzaaft/libghostty-rs) 0
 | `on_clipboard_write`, `on_clipboard_read`, `clipboard_write_max_bytes`. `ClipboardWrite`, `ClipboardRead`, `ClipboardContent`, `ClipboardReplyContent`, `ClipboardReadReply`, `ClipboardLocation` | `onClipboardWrite`, `onClipboardRead`, `clipboardWriteMaxBytes`, and the same names. The callback returns its answer, or a promise for one, where Rust calls `reply` | Second |
 | `encode_snapshot`. `snapshot::Decoder`: `decode`, `ready`, `set_max_continuation_bytes`, `set_retain_continuation`, `set_compress_history_enabled` | `encodeSnapshot`. `snapshot.Decoder`: `decode`, `ready`, and the properties `maxContinuationBytes`, `retainContinuation`, `compressHistory` | Second, experimental |
 | `snapshot::IncrementalDecoder`: `terminal`, `next`, `source_offset`, `history_rows_primary`, `history_rows_alternate`. `Progress` | The same names. What `next` returns is a plain object, with `kind` `"page"` or `"image"` | Second, experimental |
+| `on_progress_report`, `on_program_status`, `on_semantic_prompt`, `on_resize_window`, `on_unknown_sequence`, `on_enquiry`, `on_xtversion` | `onProgressReport`, `onProgramStatus`, `onSemanticPrompt`, `onResizeWindow`, `onUnknownSequence`, `onEnquiry`, `onXtversion` | Second |
+| `vt_write_until`, `Boundary`, `WriteStop`. `continuation_buf` | `vtWriteUntil`, `Boundary`, `WriteStop`. `continuation` | Second |
+| `compress`, `compression_activity`, `memory_usage`, with their types | `compress`, and the properties `compressionActivity` and `memoryUsage`. The same types | Second |
+| `enable_title_report`, `set_terminfo_name`, `set_unknown_max_bytes`, `set_apc_max_bytes`, `enable_xt_checksum_report`, `set_xt_checksum_extension` | Properties: `titleReport`, `terminfoName`, `unknownMaxBytes`, `apcMaxBytes`, `xtChecksumReport`, `xtChecksumExtension`. They can be read too | Second |
+| `SizeReport::encode`, `ColorScheme::encode`, `Mode::encode` | `report.encodeSize`, `report.encodeColorScheme`, `report.encodeMode` | Second |
+| `Terminal::paste` with `paste::Options` | `terminal.paste(contents, options)` | Second |
+| `set_overscan`, `overscan_request`, `overscan`, `RowId` | `renderState.overscan`, `snapshot.overscan`, `row.id` | Second |
 | `osc::Parser`: `next_byte`, `end`, `reset`. `CommandType`, `Terminator`. The option `UnknownMaxBytes` | The same names. `unknownMaxBytes` is a property. What `end` returns is a plain object with a `kind`, and the parser is then ready for the next sequence | Second |
 | `sgr::Parser`: `set_params`, `next`, `reset`. `Attribute`, `Unknown` | The same names. Attributes are plain objects with a `kind`. The parser can be used in a `for` loop, and has nothing to close | Second |
 | `unicode::codepoint_width`, `grapheme_width` | `unicode.codepointWidth`, `graphemeWidth`, which takes a string | Second |
@@ -73,7 +80,7 @@ The interface follows [libghostty-rs](https://github.com/uzaaft/libghostty-rs) 0
 | `kitty` | The same name | When someone asks |
 | `alloc`, `get_multi` | None | Never |
 
-**In the first release, but not used so far (step 3):** `cell_get`, because cells are decoded here from the bits they are packed in, `render_state_set`, which sets a dirty mark that `clean()` handles and rows to read beyond the screen.
+**In the first release, but not used so far (step 3):** `cell_get`, because cells are decoded here from the bits they are packed in. `render_state_set` is used since step 11, for `overscan`.
 
 **In the second release, but not used (step 7):** `selection_gesture_get_multi` and `search_get_multi`, which save nothing here, and `key_event_free`, `mouse_event_free`, and `selection_gesture_event_free`, because one native event of each kind serves the whole process.
 
@@ -94,13 +101,22 @@ The interface follows [libghostty-rs](https://github.com/uzaaft/libghostty-rs) 0
 - **Never:** `sgr_reset`, because `setParams` reads all the attributes at once, so no memory is left to free. `sgr_attribute_tag`, `sgr_attribute_value`, `sgr_unknown_full`, `sgr_unknown_partial`, and `color_rgb_get`, which read a struct for languages that cannot.
 - **Not in the library:** what is in most OSC sequences. It gives the title and the unknown ones, and for the others only which kind they are. A terminal has the rest.
 
-**Values of a terminal that are not bound yet:** Kitty images and checksum reports wait for a user. Memory use is read inside `encodeSnapshot()`, and has no property.
+**Left out of drawing (step 11):**
 
-**Left out of the clipboard requests:** `granted`, `can_remember`, and `remember`, with which a program can be allowed for good. The library takes that only while the callback runs, before a person can have answered. Nothing else here would set `granted`, so it would always be false. Also left out are the reasons for a no, `ClipboardReadError` and `ClipboardWriteError`: a no is `EPERM`.
+- `render_state_begin_update` and `render_state_end_update` split an update, so that another thread can write to the terminal during the second half. A terminal here belongs to one JavaScript thread, so there is nobody to let in.
+- `render_state_row_set` clears the mark of one row. The marks are kept in JavaScript, and `clean()` clears them together.
+- `render_state_row_cells_next` is a call for each cell, which is what `row.data` is there to avoid: 4,800 calls for a full screen, at about 40 ns each ahead of time.
+- `render_state_row_get_multi` would read a row's id, cells, and selection with one call. Measured with the id and the cells: 116 instead of 118 us for a frame of 40 rows that scrolled, ahead of time. That is within the noise. The other `get_multi` calls are made less often, or not at all.
+
+**Values of a terminal that are not bound yet:** Kitty images. The library can also be told to accept the glyph protocol, but it has no call to read the glyphs a program sends, so there is nothing to draw.
+
+**Selection gestures (step 11):** everything `Gesture::query` can be asked in Rust is a property here: `clickCount`, `dragged`, `autoscroll`, `behavior`, and `anchor`.
+
+**Left out of the clipboard requests:** `can_remember` and `remember`, with which a program can be allowed for good. The library takes that only while the callback runs, before a person can have answered. `granted` is there since step 11, for reading: it is true when the program reads what a person just pasted. For writing it would always be false. Also left out are the reasons for a no, `ClipboardReadError` and `ClipboardWriteError`: a no is `EPERM`.
 
 **Left out of `snapshot.cursor`:** `passwordInput`. The library only repeats what the program around it has told it, and version 1.1.0 has no call to tell it, so it would always be false.
 
-**Names that differ from libghostty-rs:** `osc.Parser` also has `nextBytes`, for a whole piece at once. `sgr.Parser.setParams` also takes text, `"1;4:3"`, and splits it as a terminal does. `unicode.graphemes` is added: text piece by piece. `IncrementalDecoder` has no `into_terminal`: its `terminal` is yours from the start. `readyLength(bytes)` is added, for where the part that `ready()` needs ends. `Mode` also has `WIN32_INPUT`. `Formatter` has `selection` as a setting. `Key` has the names of `KeyboardEvent.code`: `"KeyA"`, `"ArrowUp"`. `terminal.paste` takes text, not a clipboard with several kinds of data. `gridRef(point)` takes `{ space, x, y }` in one object. `scrollViewport` takes `"top"`, `"bottom"`, `{ delta }`, `{ row }`, or `{ deltaPrompt }`.
+**Names that differ from libghostty-rs:** `osc.Parser` also has `nextBytes`, for a whole piece at once. `sgr.Parser.setParams` also takes text, `"1;4:3"`, and splits it as a terminal does. `unicode.graphemes` is added: text piece by piece. `IncrementalDecoder` has no `into_terminal`: its `terminal` is yours from the start. `readyLength(bytes)` is added, for where the part that `ready()` needs ends. `Mode` also has `WIN32_INPUT`. `Formatter` has `selection` as a setting. `Key` has the names of `KeyboardEvent.code`: `"KeyA"`, `"ArrowUp"`. `terminal.paste` takes `{ mimes, read }` for several kinds of data, or a string or bytes, which stay plain text for every program. `continuation()` has no buffer to give, so it lost its ending. `report` holds what Rust has as methods of three types that are names or numbers here. `cursorSgrStyle` is `cursor_visual_style` there: it is how the next text will look, and not the cursor. `SemanticPromptEvent` is not `SemanticPrompt`, which is what a row says. `mouseShiftCapture` is added: whether a program wants the mouse even with Shift held. `gridRef(point)` takes `{ space, x, y }` in one object. `scrollViewport` takes `"top"`, `"bottom"`, `{ delta }`, `{ row }`, or `{ deltaPrompt }`.
 
 Snapshots, rows and cells are copies that never change, so they are safe to keep. In Rust a row is valid until the next `update()`.
 
@@ -117,16 +133,15 @@ Names without the `ghostty_` prefix. The low-level code is generated for the fir
 **Terminal: create, feed, resize, settings**
 
 - First: `terminal_new`, `terminal_free`, `terminal_reset`, `terminal_resize`, `terminal_set`, `terminal_vt_write`, `terminal_scroll_viewport` (H), `terminal_get`, `terminal_grid_ref` (H)
-- Second: `terminal_grid_ref_track` (H), `terminal_point_from_grid_ref`
-- Later: `terminal_vt_write_until`, `terminal_continuation_buf`, `terminal_compression_activity`, `terminal_compress`, `terminal_get_multi`
-- Never: `terminal_continuation_write` (H), `terminal_continuation_alloc`
+- Second: `terminal_grid_ref_track` (H), `terminal_point_from_grid_ref`, `terminal_vt_write_until`, `terminal_continuation_buf`, `terminal_compression_activity`, `terminal_compress`
+- Never: `terminal_continuation_write` (H), `terminal_continuation_alloc`, `terminal_get_multi`
 
 **Screen and cells**
 
 - First: `grid_ref_cell`, `grid_ref_row`, `grid_ref_graphemes`, `grid_ref_hyperlink_uri`, `grid_ref_style`, `render_state_new`, `render_state_free`, `render_state_update`, `render_state_clean`, `render_state_get`, `render_state_set`, `render_state_row_iterator_new`, `render_state_row_iterator_free`, `render_state_row_iterator_next`, `render_state_row_iterator_next_dirty`, `render_state_row_get`, `render_state_row_cells_new`, `render_state_row_cells_select`, `render_state_row_cells_get`, `render_state_row_cells_free`, `cell_get`, `row_get`
 - Second: `tracked_grid_ref_free`, `tracked_grid_ref_has_value`, `tracked_grid_ref_point`, `tracked_grid_ref_set` (H), `tracked_grid_ref_snapshot`
-- Later: `render_state_begin_update`, `render_state_end_update`, `render_state_get_multi`, `render_state_row_get_multi`, `render_state_row_set`, `render_state_row_cells_next`, `render_state_row_cells_get_multi`, `render_state_image_iterator_new`, `render_state_image_iterator_free`, `render_state_image_iterator_next`, `render_state_image_get`, `render_state_image_get_multi`, `cell_get_multi`, `row_get_multi`
-- Never: `style_default`, `style_is_default`
+- Later: `render_state_image_iterator_new`, `render_state_image_iterator_free`, `render_state_image_iterator_next`, `render_state_image_get`, `render_state_image_get_multi`
+- Never: `style_default`, `style_is_default`, `render_state_begin_update`, `render_state_end_update`, `render_state_row_set`, `render_state_row_cells_next`, `render_state_get_multi`, `render_state_row_get_multi`, `render_state_row_cells_get_multi`, `cell_get_multi`, `row_get_multi`
 
 **Text, VT and HTML export**
 
@@ -148,7 +163,7 @@ Names without the `ghostty_` prefix. The low-level code is generated for the fir
 
 **Replies: colour scheme, size, modes**
 
-- Later: `color_scheme_report_encode`, `mode_report_encode`, `size_report_encode`
+- Second: `color_scheme_report_encode`, `mode_report_encode`, `size_report_encode`
 
 **OSC and SGR parsing**
 
@@ -158,8 +173,7 @@ Names without the `ghostty_` prefix. The low-level code is generated for the fir
 **Snapshot**
 
 - Second: `snapshot_encode_buf`, `snapshot_decoder_new_buf`, `snapshot_decoder_free`, `snapshot_decoder_set`, `snapshot_decoder_ready`, `snapshot_decoder_next`, `snapshot_decoder_decode`, `snapshot_decoder_get`
-- Later: `snapshot_decoder_get_multi`
-- Never: `snapshot_encode` (H), `snapshot_encode_alloc`, `snapshot_decoder_new` (H)
+- Never: `snapshot_encode` (H), `snapshot_encode_alloc`, `snapshot_decoder_new` (H), `snapshot_decoder_get_multi`
 
 **Kitty graphics**
 

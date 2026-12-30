@@ -27,7 +27,7 @@ It does not change the public interface, but it settles it: nothing that reads a
 
 **Settled before publishing:** the name (section 10), and the licence: MIT.
 
-**Done so far:** steps 1 to 10. What building them changed in this plan is marked with the step, such as "step 1", below.
+**Done so far:** steps 1 to 11. What building them changed in this plan is marked with the step, such as "step 1", below.
 
 ## Choices for the owner
 
@@ -47,8 +47,9 @@ It does not change the public interface, but it settles it: nothing that reads a
 - **Testing terminal programs:** feed a program's output in, check what the screen shows.
 - **A server that remembers the screen,** to send after a reconnect instead of old bytes.
 - **A Bun terminal interface** that shows another program in a pane.
+- **A native terminal app** that links this package, makes its calls directly, and draws the screen itself (step 11).
 
-The first two come first. The third also needs keys and selection, which step 7 added. **Out of scope:** drawing, fonts, starting programs (Bun does that), browsers, Node.
+The first two come first. The others also need keys and selection, which step 7 added. **Out of scope:** drawing, fonts, starting programs (Bun does that), browsers, Node.
 
 **A limit for the second use:** while a full-screen program runs, the export holds only that program's screen. The shell screen behind it is missing after the program quits.
 
@@ -66,10 +67,10 @@ None makes this unnecessary. For text only, and if an old version is fine, `libg
 
 ## 3. What to bind
 
-216 functions, 87 enums, 63 structs, 31 callback types. **First 38, second 98, when someone asks 42, never 38.** [SURFACE.md](SURFACE.md) lists every one with the reason.
+216 functions, 87 enums, 63 structs, 31 callback types. **First 38, second 105, when someone asks 24, never 49.** [SURFACE.md](SURFACE.md) lists every one with the reason.
 
 - **First:** terminal, screen and cells, single cells anywhere in history, scrolling, export, modes, and four callbacks (replies, bell, title, size).
-- **Second:** keys, mouse, paste, selection, search, snapshot (step 8), OSC and SGR parsing, colours, and widths (step 10).
+- **Second:** keys, mouse, paste, selection, search, snapshot (step 8), OSC and SGR parsing, colours, and widths (step 10), and the rest of the terminal (step 11).
 - **When someone asks:** images.
 - **Never:** custom allocators, streaming writers, WebAssembly-only calls.
 
@@ -81,7 +82,7 @@ A script, `scripts/generate.ts`, reads the C headers for functions, and the libr
 - **Modes and flags:** the description does not have the terminal modes, or flags such as the key modifiers. They are `#define`s, and come from the headers (step 2).
 - **Cell bits:** read when the library loads, because the library does not promise they stay put.
 - **64-bit numbers and strings:** sizes become ordinary numbers after a range check, opaque ids stay `BigInt`, strings are copied at once.
-- **Structs passed by value:** Bun cannot do this. A C helper does (4 KB on Linux), for 9 functions: the 8 that need it, and `terminal_paste`, which reads the text through a callback that is handed structs (step 7). It is given the address of the library's function, so it is not tied to one build of the library (step 3).
+- **Structs passed by value:** Bun cannot do this. A C helper does (4 KB on Linux), for 8 functions and 3 callbacks: the two that return a string (step 11), and the one that `terminal_paste` reads its data from (step 7). It is given the address of the library's function, so it is not tied to one build of the library (step 3).
 - **New library version:** `bun run compare 1.0.2 1.1.0` reads the difference. Additions pass, anything removed or changed fails. That one adds 2 functions, 1 struct, 3 keys and 1 mode. Two things are not failures (step 2): cell bits that move, because they are read at load, and a struct that starts with its own size and grows, because the library writes no more than the size it is given.
 - **At load:** refuse another major version or an older minor one.
 
@@ -126,7 +127,11 @@ formatter.format();
 | A panic in a callback ends the process | The error is thrown again when the outer call returns | Bun allows it |
 | Key and mouse events are objects to create and reuse | Plain objects. One native event of each kind is filled in for every use (step 7) | Nothing to close, and the event cannot point to text that is gone |
 | A search takes the terminal in every call | It is bound to one terminal, and throws when that changed since the last `feed()` or `run()`. `selectNext()` reads it again by itself (step 7) | Matches are stale references too |
-| `Terminal::paste` takes several kinds of data, a source, and a place | Text only (step 7) | A program that wants a paste as an event, and then asks for the kind it likes, gets the text typed all the same. Nobody has asked for more |
+| `Terminal::paste` takes several kinds of data, which count as pasted from the clipboard unless told otherwise | A string or bytes are always typed as text (step 7). Several kinds of data count as they do in Rust (step 11) | What worked before stays as it was. A program that wants a paste as an event gets one only when there is something to choose from, or when asked for |
+| An answer about the version or to an enquiry that is too long is not sent | It is an error (step 11) | A mistake that nobody sees is hard to find |
+| `RowId` is a type to compare with `==`, and two screens can have the same ones | `row.id` is a `bigint`, and says also which screen of which terminal (step 11) | JavaScript compares objects by address, so an object could not be the key of a `Map`. A line of `vim` would find what was kept for a line of the shell |
+| Rust says which rows are dirty, and a scroll makes all of them so | Also `row.data` stays the same array while the line is the same, wherever it is (step 11) | An app can then keep what it drew. See below |
+| Row ids change for every line of a block when lines are inserted into it | A line that stayed where and as it was keeps its id until it next changes or the screen scrolls (step 11) | Reading the ids of unchanged rows would cost a call for each, to have the app draw more |
 | A decoder reads the caller's bytes, and lends out its terminal | It copies the bytes, and the terminal belongs to the caller from the start (step 8) | The library reads both until the last piece is loaded, and cannot tell whether they are still there |
 | Saving in the middle of an escape sequence is an invalid value | An error of its own, `"MidSequence"` (step 8) | It is the one failure that passes by itself, so a caller has to be able to tell |
 | A clipboard request is answered by calling `reply`, before the callback returns | The callback returns the answer, or a promise for it (step 9) | A person needs seconds to say yes, and a terminal server cannot stop for that |
@@ -136,6 +141,42 @@ formatter.format();
 | Custom allocators | Left out | Risk without gain |
 
 **Added:** `terminal.text()` for the visible screen and `terminal.vt()` for the one the program draws on, because a formatter includes all history by default. `row.data` gives the raw numbers for fast drawing.
+
+**An app that draws its own terminal (step 11).** These are the lines it would like to write. The interface was made to fit them, starting from how `ghostling_rs`, the small terminal that comes with the Rust bindings, does it:
+
+```ts
+// Once for each terminal. Twenty can be open.
+terminal.onPtyWrite((_, data) => pty.write(data));
+terminal.onXtversion(() => "my-terminal 1.0");
+terminal.onProgressReport((_, { state, progress }) => tab.showProgress(state, progress));
+terminal.onSemanticPrompt((_, event) => tab.noteCommand(event));
+renderState.overscan = { above: 1, below: 1 };                 // for scrolling by less than a row
+
+// Once for each frame.
+const snapshot = renderState.update(terminal);
+if (snapshot.colors !== colors) drawn.clear();                 // another theme: nothing drawn so far is right
+colors = snapshot.colors;
+for (const row of snapshot.rows) {
+  let line = drawn.get(row.id);
+  if (line?.data !== row.data) drawn.set(row.id, line = { data: row.data, picture: draw(row.data) });
+  place(line.picture, row.y * rowHeight - scrolledPixels);     // also when it only moved
+}
+snapshot.clean();
+
+// Whenever nothing else happens.
+if (terminal.compress("incremental") === "pending") whenIdle(again);
+```
+
+- **Drawing a frame takes one call, and one for each row that changed or moved.** After a scroll by one line, one line is drawn. The rest is found again by `row.id`, and `row.data` is the same array.
+- **Nothing holds up the drawing.** A step of `compress` took 0.4 ms at most. `vtWriteUntil` stops where an app wants to look, and goes on from there.
+- **Nothing is set for the whole process.** Every setting belongs to one terminal or one `RenderState`.
+- **A snapshot cannot load while its bytes still arrive.** The library's decoder can read from a callback, but the callback has to have the next bytes at once: there is no answer for "not yet". Waiting there would stop every terminal in the process. `ready()` needs only the first part, which is small.
+
+**Compressing (step 11).** `compress` counts as a change of the terminal, as every call does that can move its memory. So references, selections, and matches from before throw when used, and a search finds its place again with the next `feed()`. A tracked reference and `terminal.selection` go on.
+
+**What the callbacks do beyond the library's (step 11):**
+- `continuation()` throws `"MidSequence"` when the library did not keep the unfinished sequence, and is empty when there is none. The library calls both a wrong value.
+- `title` cannot have control characters while `titleReport` is on, nor can an answer from `onXtversion`. Either goes to the program as part of an escape sequence, and whatever ends that early would be read as typed.
 
 **What `vt()` does beyond the library's export (step 3):**
 - It sends only the colours the program changed. The library sends all 256, which would replace the other terminal's theme, and does not send changed default colours.
@@ -327,6 +368,23 @@ The library takes an OSC sequence one byte at a time, so a long one is slow: abo
 
 Loading the library takes 2.9 ms where it took 2.6 ms, since step 9, because it now looks up more functions.
 
+**What step 11 added:** on a machine that was also doing other work.
+
+| | JIT | AOT |
+|---|---:|---:|
+| `update()`, scrolled by one line, with 10,000 lines of history | 87 us | 116 us |
+| The same with 40 rows of overscan each way | 200 us | 231 us |
+| One `onProgressReport` | 0.4 us | 0.5 us |
+| One `onProgramStatus` | 1.6 us | 1.8 us |
+| One `onXtversion`, with its answer | 1.0 us | 1.1 us |
+| `vtWriteUntil`, coloured text in 64 KB pieces, no stop | 153 MB/s | 167 MB/s |
+| `vtWrite`, the same | 155 MB/s | 163 MB/s |
+| `memoryUsage` | 0.5 us | 0.4 us |
+| `compress("incremental")`, 100,000 lines: the longest of 293 steps | 0.34 ms | 0.15 ms |
+| Memory of that terminal, before and after | 104 MB, 3.3 MB | the same |
+
+Comparing each row with what it was makes `update()` slower when every row changed or moved: by about 15 us for a full screen, with the JIT and ahead of time. Writing one character takes as long as before. In return an app draws one line after a scroll, not 40.
+
 Step 1 is slower than the throwaway version because it does more: each row gets its own memory so that it never changes, bit positions come from the library, and coloured blanks and underline colours are read too. With those taken out, it was as fast.
 
 A frame at 60 Hz is 16,700 us. The slowest case found was a screen full of family emoji, 1,000 to 1,400 us under AOT. A frame reader in our own C could replace the inside of `update()` later without changing the interface. Numbers are in [trial.md](trial.md).
@@ -355,6 +413,7 @@ A frame at 60 Hz is 16,700 us. The slowest case found was a screen full of famil
 - **Snapshots:** made by each library and loaded by the other, after every step of the recordings, with a long history, and cut off at any byte of made-up output (step 8).
 - **The clipboard:** every request, allowed and refused, at once and later, against the WebAssembly file, and each kind of sequence cut in two at every byte (step 9).
 - **Helpers:** what is JavaScript here against the native library for every value, and the rest against the WebAssembly file, with every SGR parameter and made-up sequences, and against what a terminal does with the same text (step 10).
+- **The rest of the terminal:** what programs tell it, stops, unfinished sequences, reports, pastes, and the rows, ids, and overscan of 1,500 steps of made-up output, against the WebAssembly file (step 11).
 - **Round trip:** replay `vt()` into a second terminal and compare.
 - **Dropped: xterm.js (step 3).** It is another engine, so a difference would say something about Ghostty's engine, not about these bindings. The WebAssembly file finds every bindings bug it could.
 - **Memory and misuse:** thousands of terminals with callbacks, closed and forgotten. Each mistake in section 5 runs in its own process and must throw, not crash.
@@ -406,5 +465,6 @@ Sizes are rough lines with tests, not counting generated code.
 | 8 | **Done.** Snapshots, notifications, and two settings: `continuationMaxBytes`, `resizePullScrollback` | Snapshots load in WebAssembly and back, with every cell the same but for the links named in section 5. Damaged ones throw | 1,100 as built |
 | 9 | **Done.** The clipboard: `onClipboardWrite`, `onClipboardRead`, `clipboardWriteMaxBytes` | A person can be asked first. The answers are the same bytes as WebAssembly's. Late, second, and wrong answers do no harm | 850 as built |
 | 10 | **Done.** Without a terminal: `osc`, `sgr`, `unicode`, `color`, `buildInfo` | The same answers as WebAssembly. What is JavaScript is the same as the library to the last bit | 1,150 as built |
+| 11 | **Done.** The rest of the terminal: seven callbacks, `vtWriteUntil`, `continuation`, `compress`, `memoryUsage`, `report`, pastes of several kinds, `overscan`, and `row.id` | The same as WebAssembly wherever it has the call. An app can keep what it drew: after a scroll, only new lines have another array | 2,200 as built |
 
 Stop after step 1 if the interface feels wrong.

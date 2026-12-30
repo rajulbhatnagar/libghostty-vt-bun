@@ -8,9 +8,9 @@ import { nativeFile, nativeFiles } from "./platform.ts";
 // Looked up alone, before anything an older library might lack.
 const ABOUT = { ghostty_version: FIRST.ghostty_version, ghostty_type_json: FIRST.ghostty_type_json } as const;
 
-const BY_VALUE = { ...FIRST_BY_VALUE, ...SECOND_BY_VALUE, ghostty_terminal_paste: SECOND.ghostty_terminal_paste } as const;
+const BY_VALUE = { ...FIRST_BY_VALUE, ...SECOND_BY_VALUE } as const;
 
-/** The functions of `native/helper.c`. Each takes the address of the library's function, then its arguments, with structs as pointers. */
+/** The functions of `native/helper.c`. The first ones take the address of the library's function, then its arguments, with structs as pointers. */
 const HELPER = {
   helper_terminal_scroll_viewport: { args: ["ptr", ...BY_VALUE.ghostty_terminal_scroll_viewport.args], returns: "i32" },
   helper_terminal_grid_ref: { args: ["ptr", ...BY_VALUE.ghostty_terminal_grid_ref.args], returns: "i32" },
@@ -20,7 +20,10 @@ const HELPER = {
   helper_key_event_set_utf8: { args: ["ptr", ...BY_VALUE.ghostty_key_event_set_utf8.args], returns: "i32" },
   helper_key_event_set_win32: { args: ["ptr", ...BY_VALUE.ghostty_key_event_set_win32.args], returns: "i32" },
   helper_mouse_event_set_position: { args: ["ptr", ...BY_VALUE.ghostty_mouse_event_set_position.args], returns: "i32" },
-  helper_terminal_paste: { args: ["ptr", "ptr", "ptr", "bool", "ptr"], returns: "i32" }, // Takes the text itself, not a GhosttyPaste.
+  // The library calls these. Only their addresses are used here, so what they take does not matter.
+  helper_enquiry: { args: [], returns: "void" },
+  helper_xtversion: { args: [], returns: "void" },
+  helper_read_mime: { args: [], returns: "void" },
 } as const;
 
 function openHelper(path: string) {
@@ -50,7 +53,7 @@ function open(path: string, helperPath: string) {
   const byValue = dlopen(path, BY_VALUE).symbols;
   const at = (name: keyof typeof BY_VALUE): Pointer => address(byValue[name]);
   const scrollViewport = at("ghostty_terminal_scroll_viewport"), gridRef = at("ghostty_terminal_grid_ref"), trackGridRef = at("ghostty_terminal_grid_ref_track");
-  const setTracked = at("ghostty_tracked_grid_ref_set"), contains = at("ghostty_terminal_selection_contains"), paste = at("ghostty_terminal_paste");
+  const setTracked = at("ghostty_tracked_grid_ref_set"), contains = at("ghostty_terminal_selection_contains");
   const setUtf8 = at("ghostty_key_event_set_utf8"), setWin32 = at("ghostty_key_event_set_win32"), setPosition = at("ghostty_mouse_event_set_position");
   return {
     path,
@@ -72,8 +75,11 @@ function open(path: string, helperPath: string) {
     setKeyWin32: (event: Pointer, win32: Uint8Array): number => helper.helper_key_event_set_win32(setWin32, event, win32),
     /** `position` is a GhosttyMousePosition. */
     setMousePosition: (event: Pointer, position: Float32Array): number => helper.helper_mouse_event_set_position(setPosition, event, position),
-    /** `text` is a GhosttyString. Whether there was anything to paste is written to `out`. */
-    paste: (terminal: Pointer, text: BigUint64Array, allowUnsafe: boolean, out: Uint32Array): number => helper.helper_terminal_paste(paste, terminal, text, allowUnsafe, out),
+    /** What the library calls for an enquiry and for its version. The terminal's userdata is then the addresses of the two callbacks. */
+    onEnquiry: address(helper.helper_enquiry),
+    onXtversion: address(helper.helper_xtversion),
+    /** What the library calls for the data of a paste. The userdata is then the address of the address of the callback. */
+    readMime: address(helper.helper_read_mime),
   };
 }
 

@@ -32,7 +32,7 @@ test("the loaded library has every function", () => {
   const byValue = Object.fromEntries(Object.keys({ ...FIRST_BY_VALUE, ...SECOND_BY_VALUE }).map((name) => [name, { args: [], returns: "void" as const }]));
   const all = { ...FIRST, ...SECOND, ...byValue };
   expect(Object.keys(dlopen(library, all).symbols).sort()).toEqual(Object.keys(all).sort());
-  expect(Object.keys(all).length).toBe(38 + 98);
+  expect(Object.keys(all).length).toBe(38 + 105);
 });
 
 test("the packed names in Row.data follow the library's order", () => {

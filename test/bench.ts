@@ -1,7 +1,7 @@
 // Times reading and exporting a full 120x40 screen. Run it both ways:
 //   bun test/bench.ts
 //   bun compile --outfile=build/bench test/bench.ts && build/bench
-import { color, Formatter, key, mouse, osc, RenderState, Search, sgr, Terminal, unicode, type Snapshot } from "../src/index.ts";
+import { Boundary, color, Formatter, key, mouse, osc, RenderState, Search, sgr, Terminal, unicode, type Snapshot } from "../src/index.ts";
 
 const COLS = 120, ROWS = 40;
 let sink = 0;
@@ -96,6 +96,12 @@ results["update(), every cell a family emoji"] = full(emoji);
   using long = new Terminal(COLS, ROWS);
   long.scrollbackMaxBytes = null;
   for (let line = 0; line < 10_000; line++) long.vtWrite(`\x1b[3${line % 8}m${"some words ".repeat(8)}\r\n`);
+  const scrolled = (): void => { sink += state.update(long).rows.length; }, line = (): void => long.vtWrite("another line\r\n");
+  results["update(), scrolled by one line"] = median(scrolled, line);
+  state.overscan = { above: ROWS, below: ROWS };
+  results["the same with 40 rows of overscan each way"] = median(scrolled, line);
+  state.overscan = { above: 0, below: 0 };
+  results["memoryUsage"] = each(200, () => { sink += long.memoryUsage.primary.residentBytes; });
   using formatter = new Formatter(long);
   results["a Formatter, 10,000 lines of history"] = median(() => { sink += formatter.format().length; });
   using search = new Search(long);
@@ -104,8 +110,34 @@ results["update(), every cell a family emoji"] = full(emoji);
   results["viewportMatches()"] = median(() => { sink += search.viewportMatches().length; });
   results["search 10,000 lines, no match"] = median(() => { search.needle = "nothing"; search.run(); sink += search.totalMatches; }, () => { search.needle = null; });
 }
+{
+  using told = new Terminal(COLS, ROWS);
+  const progress = "\x1b]9;4;1;50\x07", status = "\x1b]7501;state=working:progress=30:id=build\x07", version = "\x1b[>q";
+  told.onPtyWrite((_, data) => { sink += data.length; });
+  told.onProgressReport((_, report) => { sink += report.progress ?? 0; });
+  told.onProgramStatus((_, report) => { sink += report.progress ?? 0; });
+  told.onXtversion(() => "bench 1");
+  results["onProgressReport"] = each(200, () => told.vtWrite(progress));
+  results["onProgramStatus"] = each(200, () => told.vtWrite(status));
+  results["onXtversion and its answer"] = each(200, () => told.vtWrite(version));
+}
 const chunk = new TextEncoder().encode("\x1b[1;32mok\x1b[0m \x1b[38;5;208mpath/to/file\x1b[0m:\x1b[2m12\x1b[22m message text\r\n".repeat(800)).slice(0, 65536);
-const perWrite = median(() => terminal.vtWrite(chunk));
+const perWrite = median(() => terminal.vtWrite(chunk)), perWriteUntil = median(() => { terminal.vtWriteUntil(chunk, Boundary.OSC_START); });
 for (const [name, time] of Object.entries(results)) console.log(`${name.padEnd(44)}${time.toFixed(time < 10 ? 2 : 1).padStart(9)} us`);
 console.log(`${"vtWrite, colored text in 64 KB pieces".padEnd(44)}${(chunk.length / perWrite).toFixed(0).padStart(6)} MB/s`);
+console.log(`${"vtWriteUntil, the same, no stop in it".padEnd(44)}${(chunk.length / perWriteUntil).toFixed(0).padStart(6)} MB/s`);
+{
+  using idle = new Terminal(COLS, ROWS);
+  idle.scrollbackMaxBytes = null;
+  for (let line = 0; line < 100_000; line++) idle.vtWrite(`\x1b[3${line % 8}m${"some words ".repeat(8)}${line}\r\n`);
+  const before = idle.memoryUsage.primary.residentBytes, times: number[] = [];
+  for (let result = "pending"; result !== "complete";) {
+    const start = performance.now();
+    result = idle.compress("incremental");
+    times.push((performance.now() - start) * 1000);
+    if (times.length > 100_000) throw new Error("never complete");
+  }
+  times.sort((a, b) => a - b);
+  console.log(`compress("incremental"), 100,000 lines: ${times.length} steps, median ${times[times.length >> 1]!.toFixed(0)} us, 99% under ${times[Math.floor(times.length * 0.99)]!.toFixed(0)} us, longest ${times.at(-1)!.toFixed(0)} us, ${(before / 1e6).toFixed(1)} MB before, ${(idle.memoryUsage.primary.residentBytes / 1e6).toFixed(1)} MB after`);
+}
 if (sink === 0) console.log("nothing was read");

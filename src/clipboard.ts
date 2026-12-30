@@ -36,6 +36,8 @@ export interface ClipboardRead {
   readonly list: boolean;
   /** What the program calls itself, or empty. It can claim any name, also one with line ends and escape sequences in it. Take those out before you show it. */
   readonly name: string;
+  /** This follows a paste event, so the person has just pasted into this program. Answer without asking them again. */
+  readonly granted: boolean;
 }
 
 /** One form of the clipboard's content, for a program. */
@@ -77,6 +79,7 @@ export function readClipboardRead(request: Pointer): ClipboardRead {
     mimes: readArray(view, at.mimes, at.mimes_len, c.String.SIZE, readStringAt),
     list: view.getUint8(at.list) !== 0,
     name: readStringAt(view, at.name),
+    granted: view.getUint8(at.granted) !== 0,
   };
 }
 

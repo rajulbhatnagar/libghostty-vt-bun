@@ -3,6 +3,7 @@ import type { Pointer } from "bun:ffi";
 import { check, checkFlag, checkInteger, GhosttyError } from "./error.ts";
 import * as c from "./generated.ts";
 import { native, slot, takeHandle } from "./library.ts";
+import { memoryUsage } from "./memory.ts";
 import { adoptTerminal, exclusiveHandle, type Terminal } from "./terminal.ts";
 import { getFlag } from "./values.ts";
 
@@ -29,15 +30,11 @@ export type Progress = { readonly screen: "primary" | "alternate" } & ProgressKi
 // Scratch space the library writes into. Safe to share, because nothing here can run a callback.
 const value = new Uint32Array(new ArrayBuffer(8));
 const size = new BigUint64Array(value.buffer);
-const usage = new BigUint64Array(new ArrayBuffer(c.TerminalMemoryUsage.SIZE));
 
 /** Room for a snapshot of this terminal, roughly. Asking the library for the exact size takes as long as making the snapshot. */
 function estimate(terminal: Pointer): number {
-  const at = c.TerminalMemoryUsage;
-  usage[at.size / 8] = BigInt(at.SIZE);
-  check(native().symbols.ghostty_terminal_get(terminal, c.TerminalData.MEMORY_USAGE, usage), "encodeSnapshot");
-  const parts = [at.primary_virtual_bytes, at.primary_image_bytes, at.alternate_virtual_bytes, at.alternate_image_bytes];
-  return parts.reduce((sum, part) => sum + Number(usage[part / 8]), 64 * 1024);
+  const { primary, alternate } = memoryUsage(terminal);
+  return 64 * 1024 + primary.virtualBytes + primary.imageBytes + alternate.virtualBytes + alternate.imageBytes;
 }
 
 /** `terminal.encodeSnapshot()`. */

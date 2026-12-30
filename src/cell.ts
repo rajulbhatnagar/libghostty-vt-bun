@@ -113,6 +113,13 @@ export interface CellSource {
 /** Scratch space for one GhosttyStyle. Safe to share, because nothing that uses it can run a callback. */
 export const style = new Uint8Array(new ArrayBuffer(c.Style.SIZE));
 
+/** The style that `fill` writes into the scratch space, as a copy. */
+export function styleNow(layout: Layout, fill: (style: Uint8Array) => void): Style {
+  fill(style);
+  const underline = readColor(STYLE_UNDERLINE_COLOR), data = new Uint32Array([0, readColor(STYLE_FG), readColor(STYLE_BG), readFlags(layout) | (underline === 0 ? 0 : UNDERLINE_COLOR)]);
+  return new Style({ data, palette: [], joined: null, underlineColors: underline === 0 ? null : new Map([[0, underline]]) }, 0);
+}
+
 /** One field of a 64-bit value given as two words. */
 export const read = (low: number, high: number, f: BitField): number =>
   (((f.word === 0 ? low : high) >>> f.shift) & f.mask) | ((high & f.highMask) << f.highShift);
@@ -157,6 +164,20 @@ export function copyCells(words: Uint32Array, source: CellSource, layout: Layout
   }
   if (special) copySpecial(copy, words, source, layout);
   return copy;
+}
+
+/** Whether two copies are the same in every way, so that one can stand for the other. */
+export function sameCells(a: CellsCopy, b: CellsCopy): boolean {
+  const { data } = a, other = b.data, { length } = data;
+  if (length !== other.length || a.palette !== b.palette) return false;
+  for (let n = 0; n < length; n++) if (data[n] !== other[n]) return false;
+  return sameEntries(a.joined, b.joined) && sameEntries(a.underlineColors, b.underlineColors);
+}
+
+/** The same places are in both, because `data` marks them. */
+function sameEntries<T>(a: ReadonlyMap<number, T> | null, b: ReadonlyMap<number, T> | null): boolean {
+  if (a !== null) for (const [at, value] of a) if (b!.get(at) !== value) return false;
+  return true;
 }
 
 /** A second pass, only where some cell has more than a code point and a style. */

@@ -24,6 +24,9 @@ function get(terminal: Pointer, name: DataName): boolean {
   return true;
 }
 
+/** Reads a value of any size into `into`. */
+export const read = (terminal: Pointer, name: DataName, into: Uint8Array): void => check(native().symbols.ghostty_terminal_get(terminal, TerminalData[name], into), name);
+
 /** Whether it is set. For values that fit the scratch space. */
 export const hasValue = (terminal: Pointer, name: DataName): boolean => get(terminal, name);
 export const getFlag = (terminal: Pointer, name: DataName): boolean => get(terminal, name) && bytes[0] !== 0;

@@ -1,9 +1,10 @@
 // A whole program, to run as it is, bundled, or compiled, from here or with the package. Prints what is in program.txt, then
 // whether it was compiled ahead of time.
 import { drainMicrotasks } from "bun:jsc";
-import { buildInfo, color, Formatter, key, mouse, osc, RenderState, Search, sgr, snapshot, Terminal, unicode } from "../src/index.ts";
+import { Boundary, buildInfo, color, Formatter, key, mouse, osc, RenderState, report, Search, sgr, snapshot, Terminal, unicode } from "../src/index.ts";
 
 using terminal = new Terminal(20, 2);
+terminal.continuationMaxBytes = 100;
 using state = new RenderState();
 let bells = 0;
 terminal.onBell(() => bells++);
@@ -50,6 +51,18 @@ console.log(JSON.stringify({
   osc: parser.end(0x07), sgr: [...new sgr.Parser().setParams("1;4:3")].map(({ kind }) => kind), widths: [...unicode.graphemes("a\u4f60")].map(({ width }) => width),
   parsed: color.parse("rgb:ff/80/00"), contrast: color.contrast(color.parse("black"), color.parse("white")), made: color.generatePalette(color.parse("white"), color.parse("black")).length, library: buildInfo.versionString(),
 }));
+const told: unknown[] = [];
+answers.length = 0;
+terminal.onProgressReport((_, { state, progress }) => told.push(`${state} ${progress}`));
+terminal.onEnquiry(() => "here");
+terminal.onXtversion(() => "program 1");
+const output = new TextEncoder().encode("\r\nnew\x1b]9;4;1;50\x07\x05\x1b[>q\x1b[1"), stop = terminal.vtWriteUntil(output, Boundary.OSC_END);
+state.overscan = { above: 1, below: 0 };
+terminal.scrollViewport("bottom");
+const [line] = state.update(terminal).rows, consumed = stop?.consumed ?? 0;
+terminal.vtWrite(output.subarray(consumed));
+terminal.paste({ mimes: ["text/html", "text/plain"], read: (mime) => mime });
+console.log(JSON.stringify({ told, consumed, answers, rest: show(terminal.continuation()), above: line!.y, compressed: terminal.compress("full"), report: show(report.encodeColorScheme("dark")) }));
 // Built-in objects are read-only only in a program compiled ahead of time.
 let aot = false;
 try {
