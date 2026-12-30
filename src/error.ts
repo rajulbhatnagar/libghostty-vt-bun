@@ -1,6 +1,6 @@
 import { Result } from "./generated.ts";
 
-/** What went wrong. The first seven are the library's own errors, the last four belong to these bindings. */
+/** What went wrong. The first seven are the library's own errors, the last five belong to these bindings. */
 export type ErrorCode =
   | "OutOfMemory"
   | "InvalidValue"
@@ -16,6 +16,8 @@ export type ErrorCode =
   | "InCallback"
   /** A `GridRef` or `Selection` was used after its terminal changed, or the matches of a `Search` were. */
   | "Stale"
+  /** `terminal.encodeSnapshot()` is not possible right now, because the output so far ends in the middle of a sequence. Try again after more output. */
+  | "MidSequence"
   /** The native library is missing, or is not one these bindings can use. */
   | "Library";
 

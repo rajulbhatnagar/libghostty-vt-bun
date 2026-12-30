@@ -1,7 +1,7 @@
 // Every mistake runs in a process of its own, because the failure to look for is the process ending.
 // Usage: misuse.ts <library> <helper> <case>. Prints what the case came to.
 import { dlopen, ptr, type Pointer } from "bun:ffi";
-import { focus, Formatter, GhosttyError, key, loadLibrary, Mode, mouse, paste, RenderState, Search, SelectionGesture, Terminal, type GridRef, type Point, type Rgb, type ScrollViewport, type Selection } from "../src/index.ts";
+import { focus, Formatter, GhosttyError, key, loadLibrary, Mode, mouse, paste, RenderState, Search, SelectionGesture, snapshot, Terminal, type GridRef, type Point, type Rgb, type ScrollViewport, type Selection } from "../src/index.ts";
 import { native, type Library } from "../src/library.ts";
 
 const [library, helper, name] = process.argv.slice(-3) as [string, string, string];
@@ -48,6 +48,61 @@ function shrinkDuringWrite(size: number, shrink: (buffer: ArrayBuffer) => unknow
 const COLOR: Rgb = { r: 1, g: 2, b: 3 };
 const ACTIVE: Point = { space: "active", x: 0, y: 0 };
 
+/** Everything that uses a snapshot.Decoder. */
+const decoding = (decoder: snapshot.Decoder): (() => unknown)[] => [
+  () => decoder.decode(), () => decoder.ready(), () => decoder.maxContinuationBytes, () => { decoder.maxContinuationBytes = 1; },
+  () => decoder.retainContinuation, () => { decoder.retainContinuation = true; }, () => decoder.compressHistory, () => { decoder.compressHistory = true; },
+];
+
+/** A small snapshot with every kind of record: styles, links, clusters, history, two screens, an image, and an unfinished sequence. */
+function everyRecord(): Uint8Array {
+  using terminal = new Terminal(12, 3);
+  terminal.continuationMaxBytes = 64;
+  terminal.vtWrite("\x1b]2;title\x07\x1b]7;file:///x\x07\x1b[1;38;5;9mbold\x1b[m e\u0301 \u4f60\r\n\x1b]8;id=a;https://example.com\x07link\x1b]8;;\x07\r\n".repeat(8));
+  terminal.vtWrite("\x1b_Ga=T,f=24,s=2,v=1,i=7;AAAAAAAA\x1b\\\x1b[?1049hother\x1b[3");
+  return terminal.encodeSnapshot();
+}
+
+/** Loads it in one of two ways, and uses the terminal so that anything wrong inside it shows. */
+function loadAndUse(bytes: Uint8Array, whole: boolean): void {
+  let terminal: Terminal;
+  if (whole) terminal = new snapshot.Decoder(bytes).decode();
+  else {
+    using loading = new snapshot.Decoder(bytes).ready();
+    terminal = loading.terminal;
+    try {
+      while (loading.next() !== null);
+    } catch (error) {
+      use(terminal);
+      throw error;
+    }
+  }
+  use(terminal);
+}
+
+function use(terminal: Terminal): void {
+  try {
+    using state = new RenderState();
+    state.update(terminal);
+    terminal.vt();
+    terminal.selectAll()?.text();
+    for (let y = Math.min(terminal.totalRows, 30); y-- > 0;) terminal.gridRef({ space: "screen", x: 0, y }).hyperlinkUri;
+    if (terminal.cols * terminal.rows < 1_000_000) terminal.resize(17, 5);
+    terminal.vtWrite("m\x1b[?1049l\x1b[1;4mmore\r\n\u4f60\x1b]8;;https://example.com/2\x07x\r\n\n\n\n\n\n");
+    terminal.reset();
+  } finally {
+    terminal.close();
+  }
+}
+
+/** The same numbers every time, so that a crash can be found again. */
+function random(seed: number): (below: number) => number {
+  return (below) => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return Math.floor((seed / 2 ** 32) * below);
+  };
+}
+
 /** Everything that changes a terminal. */
 const changes = (terminal: Terminal): (() => unknown)[] => [
   () => terminal.vtWrite("x"), () => terminal.resize(5, 5), () => terminal.reset(), () => terminal.scrollViewport("top"),
@@ -57,7 +112,9 @@ const changes = (terminal: Terminal): (() => unknown)[] => [
   () => { terminal.defaultFgColor = COLOR; }, () => { terminal.pwd = "x"; },
   () => terminal.onPwdChanged(null), () => terminal.onColorScheme(null), () => terminal.onDeviceAttributes(null), () => terminal.onRenderHold(null), () => terminal.onReset(null),
   () => terminal.paste("x"), () => { terminal.selection = null; }, () => { terminal.defaultCursorStyle = "bar"; }, () => { terminal.defaultCursorBlink = true; },
+  () => { terminal.continuationMaxBytes = 1; }, () => { terminal.resizePullScrollback = false; }, () => terminal.onDesktopNotification(null),
   // These do not change it, but they work on its insides.
+  () => terminal.encodeSnapshot(),
   () => terminal.trackGridRef(ACTIVE), () => new Search(terminal), () => new SelectionGesture(terminal),
 ];
 
@@ -65,6 +122,7 @@ const PROPERTIES = [
   "cols", "rows", "widthPx", "heightPx", "cursorX", "cursorY", "isCursorVisible", "isCursorPendingWrap", "isCursorAtPrompt", "activeScreen",
   "isMouseTracking", "title", "pwd", "totalRows", "scrollbackRows", "scrollbackMaxBytes", "scrollbackMaxLines", "scrollbar", "viewportActive",
   "isVtGround", "didVtProcessingError", "fgColor", "colorPalette", "selection", "mouseShape", "kittyKeyboardFlags", "defaultCursorStyle", "defaultCursorBlink",
+  "continuationMaxBytes", "resizePullScrollback",
 ] as const satisfies readonly (keyof Terminal)[];
 
 const parts = (ref: GridRef): (() => unknown)[] => [() => ref.cell, () => ref.row, () => ref.style, () => ref.text, () => ref.hyperlinkUri];
@@ -96,7 +154,8 @@ const cases: Record<string, () => string> = {
     terminal.onDeviceAttributes((from) => { tryAll(from); return null; });
     terminal.onRenderHold(tryAll);
     terminal.onReset(tryAll);
-    terminal.vtWrite("\x07\x1b]2;x\x07\x1b[6n\x1b[18t\x1b]7;x\x07\x1b[?996n\x1b[?2026h\x1bc"); // The reset ends the hold that began just before.
+    terminal.onDesktopNotification(tryAll);
+    terminal.vtWrite("\x1b]9;note\x07\x07\x1b]2;x\x07\x1b[6n\x1b[18t\x1b]7;x\x07\x1b[?996n\x1b[?2026h\x1bc"); // The reset ends the hold that began just before.
     const cut = results.length;
     terminal.onPtyWrite(null);
     terminal.vtWrite("\x1b[c");
@@ -285,6 +344,7 @@ const cases: Record<string, () => string> = {
       () => { terminal.defaultColorPalette = []; }, () => { terminal.defaultColorPalette = Array(255).fill(COLOR); }, () => { terminal.defaultColorPalette = Array(256); }, () => { terminal.defaultColorPalette = wrong(null); },
       () => terminal.mode(wrong(undefined)), () => terminal.mode(wrong(70_000)), () => terminal.mode(wrong(4321)), () => terminal.setMode(wrong(4321), true), () => terminal.setMode(Mode.INSERT, wrong(1)), () => terminal.setDefaultMode(Mode.ALT_SCREEN, true),
       () => terminal.onPtyWrite(wrong("x")), () => terminal.onSize(wrong(5)),
+      () => { terminal.continuationMaxBytes = -1; }, () => { terminal.continuationMaxBytes = wrong(null); }, () => { terminal.resizePullScrollback = wrong(1); }, () => terminal.onDesktopNotification(wrong({})),
     ].map(attempt).join();
   },
   "bad answers to a size query": () => {
@@ -318,6 +378,94 @@ const cases: Record<string, () => string> = {
       () => { formatter.extras = 4096; }, () => new Formatter({} as Terminal),
     ];
     return [...results, ...wrong.map(attempt)].join();
+  },
+  "snapshots after close": () => {
+    const bytes = everyRecord(), closed = new snapshot.Decoder(bytes), decoded = new snapshot.Decoder(bytes), readied = new snapshot.Decoder(bytes), failed = new snapshot.Decoder(new Uint8Array(9));
+    closed.close();
+    decoded.decode();
+    const loading = readied.ready(), orphan = new snapshot.Decoder(bytes).ready(), complete = new snapshot.Decoder(bytes).ready();
+    attempt(() => failed.decode());
+    while (complete.next() !== null);
+    for (const { terminal } of [orphan, complete]) terminal.close();
+    const results = [...[closed, decoded, readied, failed].flatMap(decoding), () => orphan.next(), () => complete.next()].map(attempt);
+    loading.close();
+    results.push(...[() => loading.next(), () => loading.sourceOffset].map(attempt));
+    const closing = [closed, closed, decoded, readied, failed, loading, loading, orphan, orphan, complete].map((object) => attempt(() => object.close()));
+    return `${results.length} ${[...new Set(results)].join()}, ${[...new Set(closing)].join()}, ${loading.terminal.activeScreen}`;
+  },
+  "loading in its own terminal's callbacks": () => {
+    const loading = new snapshot.Decoder(everyRecord()).ready(), { terminal } = loading, results: string[] = [];
+    terminal.onBell(() => { results.push(attempt(() => loading.next()), attempt(() => loading.sourceOffset)); });
+    terminal.vtWrite("m\x07");
+    terminal.onBell(() => { loading.close(); });
+    results.push(attempt(() => loading.next()));
+    terminal.vtWrite("\x07");
+    results.push(attempt(() => loading.next()));
+    return `${results.join()}, ${terminal.text().trim()}`;
+  },
+  "bad snapshot values": () => {
+    const bytes = everyRecord(), decoder = new snapshot.Decoder(bytes), wrong = (value: unknown) => value as never, given = new Uint8Array(bytes), lying = new Uint8Array(4), long = new Uint8Array(4);
+    structuredClone(given.buffer, { transfer: [given.buffer] });
+    Object.defineProperty(lying, "length", { value: -1 });
+    Object.defineProperty(long, "length", { value: 100_000 });
+    return [
+      ...[undefined, null, "text", {}, [1, 2], bytes.buffer, 5].flatMap((value) => [() => new snapshot.Decoder(wrong(value)), () => snapshot.readyLength(wrong(value))]),
+      () => new snapshot.Decoder(lying).decode(), () => new snapshot.Decoder(long).decode(), () => new snapshot.Decoder(given).decode(), () => snapshot.readyLength(given), () => new snapshot.Decoder(new Uint8Array()).ready(),
+      () => { decoder.maxContinuationBytes = -1; }, () => { decoder.maxContinuationBytes = 0.5; }, () => { decoder.maxContinuationBytes = wrong(null); }, () => { decoder.retainContinuation = wrong(1); }, () => { decoder.compressHistory = wrong("yes"); },
+    ].map(attempt).join();
+  },
+  "damaged, cut off, and foreign snapshots": () => {
+    const bytes = everyRecord(), results = new Map<string, number>();
+    const count = (damaged: Uint8Array): void => {
+      for (const whole of [true, false]) {
+        const result = attempt(() => loadAndUse(damaged, whole));
+        results.set(result, (results.get(result) ?? 0) + 1);
+      }
+    };
+    for (let length = 0; length < bytes.length; length++) count(bytes.subarray(0, length));
+    for (let at = 0; at < bytes.length; at++) {
+      const damaged = bytes.slice();
+      damaged[at]! ^= 1 << at % 8;
+      count(damaged);
+    }
+    const below = random(1);
+    for (let i = 0; i < 300; i++) count(Uint8Array.from({ length: below(400) }, () => below(256)));
+    for (const text of ["\x1b[31mred\r\n", "GIF89a", "{}", "\x7fELF"]) count(new TextEncoder().encode(text.repeat(100)));
+    const tried = 2 * (2 * bytes.length + 304);
+    return `${bytes.length > 1000}, ${results.get("InvalidValue") === tried ? "all InvalidValue" : JSON.stringify([...results])}`;
+  },
+  "a snapshot changed while it is loaded": () => {
+    const bytes = everyRecord(), decoder = new snapshot.Decoder(bytes);
+    bytes.fill(255);
+    const loading = decoder.ready();
+    Bun.gc(true);
+    while (loading.next() !== null) Bun.gc(true);
+    use(loading.terminal);
+    return "fine";
+  },
+  "a terminal changed in every way while it loads": () => {
+    const rows = Array.from({ length: 6000 }, (_, i) => `\x1b[3${i % 8}mrow ${i} \x1b]8;;https://example.com/${i % 9}\x07link\x1b]8;;\x07\r\n`).join("");
+    let pages = 0;
+    for (let seed = 0; seed < 150; seed++) {
+      const below = random(seed);
+      using from = new Terminal(30, 6);
+      from.scrollbackMaxBytes = null;
+      from.vtWrite(rows);
+      if (below(2)) from.vtWrite("\x1b[?1049hother");
+      using loading = new snapshot.Decoder(from.encodeSnapshot()).ready();
+      using to = loading.terminal;
+      using search = new Search(to);
+      search.needle = "row";
+      do {
+        [
+          () => to.reset(), () => to.resize(1 + below(90), 1 + below(40)), () => to.vtWrite("\x1b[3J"), () => to.vtWrite("\x1b[?1049h"), () => to.vtWrite("\x1b[?1049l"), () => to.vtWrite("new\r\n".repeat(below(800))),
+          () => { to.scrollbackMaxBytes = below(2) ? 0 : below(500_000); }, () => { to.scrollbackMaxLines = below(3000); }, () => { to.selection = to.selectAll(); }, () => to.scrollViewport("top"), () => search.run(), () => to.encodeSnapshot(), () => Bun.gc(true), () => to.text(),
+        ][below(14)]!();
+      } while (loading.next() !== null && ++pages);
+      search.run();
+      use(to);
+    }
+    return `${pages > 300}`;
   },
   "a second library or helper": () => [() => loadLibrary("/other.so"), () => loadLibrary(undefined, "/other.so"), () => loadLibrary(library, helper)].map(attempt).join(),
   "use after close": () => {
@@ -403,6 +551,18 @@ async function memory(count: number, step: (i: number) => void): Promise<string>
 }
 
 const longCases: Record<string, () => Promise<string>> = {
+  "forgotten decoders": async () => {
+    const freed = countCalls("ghostty_snapshot_decoder_free"), terminals = countCalls("ghostty_terminal_free"), bytes = everyRecord();
+    const result = await memory(3000, (i) => {
+      const decoder = new snapshot.Decoder(bytes); // One in three is forgotten as it is.
+      if (i % 3 === 1) decoder.ready().next();
+      if (i % 3 === 2) {
+        const loading = decoder.ready();
+        while (loading.next() !== null);
+      }
+    });
+    return JSON.stringify({ ...JSON.parse(result), freed: freed(), terminals: terminals() });
+  },
   "5000 cycles": () => memory(5000, (i) => {
     using terminal = new Terminal(80, 24);
     using state = new RenderState();
@@ -410,9 +570,9 @@ const longCases: Record<string, () => Promise<string>> = {
     terminal.onBell(() => rung++);
     terminal.onPtyWrite(() => {});
     terminal.vtWrite(`\x1b[6n\x1b[31mline ${i}\x07\r\n`.repeat(30));
-    const snapshot = state.update(terminal);
-    if (rung !== 30 || snapshot.rows[0]!.cell(0).text !== "l") throw new Error("wrong result");
-    snapshot.clean();
+    const seen = state.update(terminal);
+    if (rung !== 30 || seen.rows[0]!.cell(0).text !== "l") throw new Error("wrong result");
+    seen.clean();
     using formatter = new Formatter(terminal);
     terminal.scrollViewport("top");
     using keys = new key.Encoder();
@@ -425,6 +585,13 @@ const longCases: Record<string, () => Promise<string>> = {
     terminal.selection = search.matches()[0]!;
     if (keys.encode({ key: "Enter" }).length !== 1 || search.totalMatches !== 30 || gesture.clickCount !== 1 || !terminal.paste("x") || terminal.selection.text() !== "line") throw new Error("wrong result");
     if (!formatter.format().startsWith("line") || terminal.gridRef(ACTIVE).cell.fgColor === null || terminal.vt() === "") throw new Error("wrong result");
+  }),
+  "5000 snapshots": () => memory(5000, (i) => {
+    using terminal = open(`\x1b[3${i % 8}mline ${i}\r\n`.repeat(30));
+    const bytes = terminal.encodeSnapshot();
+    using unused = new snapshot.Decoder(bytes), loading = new snapshot.Decoder(bytes).ready(), loaded = loading.terminal, whole = new snapshot.Decoder(bytes).decode();
+    while (loading.next() !== null);
+    if (unused.compressHistory || loaded.text() !== terminal.text() || whole.totalRows !== terminal.totalRows) throw new Error("wrong result");
   }),
   "5000 forgotten": async () => {
     const freed = countCalls("ghostty_terminal_free");

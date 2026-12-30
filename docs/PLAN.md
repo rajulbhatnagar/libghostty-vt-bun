@@ -27,7 +27,7 @@ It does not change the public interface, but it settles it: nothing that reads a
 
 **Settled before publishing:** the name (section 10), and the licence: MIT.
 
-**Done so far:** steps 1 to 5 and step 7. What building them changed in this plan is marked with the step, such as "step 1", below.
+**Done so far:** steps 1 to 8. What building them changed in this plan is marked with the step, such as "step 1", below.
 
 ## Choices for the owner
 
@@ -66,11 +66,11 @@ None makes this unnecessary. For text only, and if an old version is fine, `libg
 
 ## 3. What to bind
 
-216 functions, 87 enums, 63 structs, 31 callback types. **First 38, second 68, when someone asks 78, never 32.** [SURFACE.md](SURFACE.md) lists every one with the reason.
+216 functions, 87 enums, 63 structs, 31 callback types. **First 38, second 76, when someone asks 70, never 32.** [SURFACE.md](SURFACE.md) lists every one with the reason.
 
 - **First:** terminal, screen and cells, single cells anywhere in history, scrolling, export, modes, and four callbacks (replies, bell, title, size).
-- **Second:** keys, mouse, paste, selection, search.
-- **When someone asks:** snapshot, OSC and SGR parsing, images, colours.
+- **Second:** keys, mouse, paste, selection, search, snapshot (step 8).
+- **When someone asks:** OSC and SGR parsing, images, colours.
 - **Never:** custom allocators, streaming writers, WebAssembly-only calls.
 
 ## 4. How the code is made
@@ -127,6 +127,8 @@ formatter.format();
 | Key and mouse events are objects to create and reuse | Plain objects. One native event of each kind is filled in for every use (step 7) | Nothing to close, and the event cannot point to text that is gone |
 | A search takes the terminal in every call | It is bound to one terminal, and throws when that changed since the last `feed()` or `run()`. `selectNext()` reads it again by itself (step 7) | Matches are stale references too |
 | `Terminal::paste` takes several kinds of data, a source, and a place | Text only (step 7) | A program can ask for the other kinds only through the clipboard callbacks, which are not bound |
+| A decoder reads the caller's bytes, and lends out its terminal | It copies the bytes, and the terminal belongs to the caller from the start (step 8) | The library reads both until the last piece is loaded, and cannot tell whether they are still there |
+| Saving in the middle of an escape sequence is an invalid value | An error of its own, `"MidSequence"` (step 8) | It is the one failure that passes by itself, so a caller has to be able to tell |
 | Custom allocators | Left out | Risk without gain |
 
 **Added:** `terminal.text()` for the visible screen and `terminal.vt()` for the one the program draws on, because a formatter includes all history by default. `row.data` gives the raw numbers for fast drawing.
@@ -161,6 +163,17 @@ formatter.format();
 - A search drops matches that left the history one by one. When most of the history goes at once, because its limit was cut, the next `feed()` takes 2 s for 20,000 matches and 10 s for 50,000. Clearing, resetting, and resizing are quick. Not worked around.
 - A tracked reference can lead to the screen that is not in use, where selecting would go wrong. Those references are marked, and selecting with one throws.
 
+**Snapshots (step 8):**
+- They are experimental, because the library may change their format in any release. Nothing here knows that format: the end of the usable part comes from the library too.
+- `encodeSnapshot()` estimates the room from the memory that the terminal uses. Asking the library for the size takes as long as saving.
+- `vt()` of a loaded terminal also writes every mode that differs from a new terminal's. A snapshot carries default modes, and the library does not say which.
+- Loading and working can take turns. After a resize the library leaves out the rest of the history, and `next()` then says 0 rows.
+- Snapshots with one bit changed, cut off at every length, or made of other data all throw. So the checksums are sound, but they do not stop a forger. As a trial, 32,000 snapshots were damaged and given correct checksums: 5 in 6 loaded, and none crashed.
+
+**Gaps in the library (step 8):**
+- **Links get lost from WebAssembly to native.** A snapshot says how much room each page needs for its links, in bytes, and an entry is smaller in a 32-bit build. A page made there with one or two links asks for 112 bytes where a 64-bit build needs 192. The library then drops the links without an error, and keeps the text. With three links or more it was right, and so was every other direction. Not worked around, because that would mean rewriting the snapshot. A test holds these numbers, and fails once the library is fixed.
+- A snapshot restores the default shape and blinking of the cursor, but the library has no call to read them. So both say `null` in a loaded terminal.
+
 | Risk | What stops it |
 |---|---|
 | Use after free, double free | Pointers are private and cleared on close. Later calls throw, a second close does nothing |
@@ -170,6 +183,7 @@ formatter.format();
 | Closing, writing or resizing inside a callback | One guard makes every changing method throw |
 | Selections, matches, and the selection of a `Formatter` after a change | They count changes as references do, and throw (step 7) |
 | A search, gesture, or tracked reference used in the terminal's own callback, closed after its terminal, or forgotten | The same guard throws. Each can be closed or collected before or after the terminal (step 7) |
+| Loading into a terminal that was closed, or from its own callback | `next()` checks both and throws. A decoder can be closed or collected before or after its terminal (step 8) |
 | Forgotten terminal with callbacks | One native callback serves every terminal, and finds the right one from the call in progress. So nothing holds a terminal, not even weakly (step 1). Written the obvious way, 0 of 300 were freed, against 300 of 300 |
 
 **Cannot be made safe:** a bug in the bindings or the library, or a wrong file loaded by hand. Bun also calls its FFI experimental.
@@ -217,6 +231,23 @@ formatter.format();
 | The same with 80,000 matches | 31 ms | 30 ms |
 | `selectNext()` among those | 2.0 ms | 1.9 ms |
 
+**What step 8 added,** for a terminal with 64 MiB of history, 64,000 rows, whose snapshot is 15 MB:
+
+| | JIT | AOT |
+|---|---:|---:|
+| `encodeSnapshot()` | 34 to 35 ms | 31 to 35 ms |
+| `readyLength()` | 0.4 ms | 0.3 ms |
+| `ready()`, given only the usable part, 70 KB | 0.3 ms | 0.3 ms |
+| `ready()` and every `next()` | 72 to 74 ms | 73 to 76 ms |
+| The longest single `next()`, of 168 | 0.6 ms | 0.5 ms |
+| `decode()` | 71 to 72 ms | 72 to 74 ms |
+| The same with `compressHistory` | 78 ms | 79 to 80 ms |
+| Memory of that terminal | 71 MB | 70 MB |
+| Memory of the loaded one | 59 to 60 MB | 59 MB |
+| The same with `compressHistory` | 15 MB | 2 MB |
+
+The library itself saves in 20 ms. The rest is making the array, and copying the result into one of the right length. The memory with `compressHistory` is what the process grew by, and it reused some that was free.
+
 Loading the library takes 2.9 ms where it took 2.6 ms, because it now looks up more functions.
 
 Step 1 is slower than the throwaway version because it does more: each row gets its own memory so that it never changes, bit positions come from the library, and coloured blanks and underline colours are read too. With those taken out, it was as fast.
@@ -244,6 +275,7 @@ A frame at 60 Hz is 16,700 us. The slowest case found was a screen full of famil
 - **Layout:** the generated file against what the loaded library reports.
 - **Same engine, other route:** the same bytes through the official WebAssembly file, for recordings of a shell, `less`, `vim`, and `tmux`, and for made-up output. A different cell is a bindings bug (step 3). Keys, mouse, paste, selections, and matches are compared in the same way (step 7). On a Mac the keys with Option or Command are left out, because the library itself differs there.
 - **A real program:** one test drives `vim` through a terminal process with nothing but this package, and checks the screen after each step (step 7). Not on Windows, whose console draws the screen again in its own way.
+- **Snapshots:** made by each library and loaded by the other, after every step of the recordings, with a long history, and cut off at any byte of made-up output (step 8).
 - **Round trip:** replay `vt()` into a second terminal and compare.
 - **Dropped: xterm.js (step 3).** It is another engine, so a difference would say something about Ghostty's engine, not about these bindings. The WebAssembly file finds every bindings bug it could.
 - **Memory and misuse:** thousands of terminals with callbacks, closed and forgotten. Each mistake in section 5 runs in its own process and must throw, not crash.
@@ -292,5 +324,6 @@ Sizes are rough lines with tests, not counting generated code.
 | 5 | **Done.** Automation and packaging, nothing published | The packages install and work on a clean machine | 300 planned, 350 as built |
 | 6 | **Done** once 0.1.0 is approved on npm: the release workflow, and section 10 settled | Every refusal is a test. The library's notices ship with its files, the name is settled, and the owner approves on npm | 550 as built |
 | 7 | **Done, before 5 and 6.** Keys, mouse, paste, selection, search | A test drives `vim` using only this package. Every encoder matches WebAssembly. Stale selections throw | 900 planned, 3,000 as built |
+| 8 | **Done.** Snapshots, notifications, and two settings: `continuationMaxBytes`, `resizePullScrollback` | Snapshots load in WebAssembly and back, with every cell the same but for the links named in section 5. Damaged ones throw | 1,100 as built |
 
 Stop after step 1 if the interface feels wrong.

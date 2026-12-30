@@ -14,22 +14,22 @@ Counted from the libghostty-vt 1.1.0 headers: **216 functions, 87 enums, 63 stru
 | Key, mouse, focus and paste input | 44 | 0 | 32 | 0 | 12 | Driving a program needs it. The getters are never bound: they return what JavaScript just set. |
 | Replies: colour scheme, size, modes | 3 | 0 | 0 | 3 | 0 | Stand-alone encoders. A terminal writes these replies itself, but colour scheme and size only once their callbacks are set. Reading and setting modes is in the first release through `terminal_get` and `terminal_set`. |
 | OSC and SGR parsing | 17 | 0 | 0 | 15 | 2 | For programs with no terminal. Bind if someone asks. |
-| Snapshot | 12 | 0 | 0 | 9 | 3 | Later and marked experimental: the byte format may change in any release. |
+| Snapshot | 12 | 0 | 8 | 1 | 3 | Saving a terminal and loading it again. Marked experimental: the byte format may change in any release. |
 | Kitty graphics | 17 | 0 | 0 | 17 | 0 | Useless without a renderer. Bind if someone asks. |
 | Colour and Unicode helpers | 13 | 0 | 0 | 13 | 0 | Width lookup is handy. The rest is easy in JavaScript. |
 | System hooks | 2 | 0 | 0 | 2 | 0 | Log and PNG hooks. Process-wide settings, so they need care. |
 | Version and layout manifest | 4 | 3 | 0 | 0 | 1 | Load-time checks depend on these. |
 | Allocator | 2 | 0 | 0 | 0 | 2 | Never. A JavaScript allocator called from native code adds risk and gains nothing. The caller-buffer calls avoid `ghostty_free`. |
 | WebAssembly only | 5 | 0 | 0 | 0 | 5 | Never. Not in the native library. |
-| **Total** | **216** | **38** | **68** | **78** | **32** | |
+| **Total** | **216** | **38** | **76** | **70** | **32** | |
 
 ## Callbacks
 
 | When | Which |
 |---|---|
 | First (4) | Reply to the program (`write_pty`), bell, title changed, size query |
-| Second (5) | Folder changed, colour scheme query, device attributes, render hold, reset |
-| When someone asks (8) | Clipboard read and write, notification, progress, program status, shell prompt marks, unknown sequence, window resize |
+| Second (6) | Folder changed, colour scheme query, device attributes, render hold, reset, notification |
+| When someone asks (7) | Clipboard read and write, progress, program status, shell prompt marks, unknown sequence, window resize |
 | Needs the C helper (3) | Version query and enquiry. Their callbacks return a struct by value, which a Bun callback cannot do. Unset, the library reports "libghostty" for the first and sends nothing for the second. The reader that `terminal_paste` takes its data from is handed a struct by value, which a Bun callback cannot take either, so that one is in the helper (step 7) |
 | Never (11) | 4 allocator, 2 reader and writer, 2 clipboard replies as bound types (the binding calls them), 3 process-wide hooks unless images are added |
 
@@ -60,18 +60,23 @@ The interface follows [libghostty-rs](https://github.com/uzaaft/libghostty-rs) 0
 | `key::Event`, `mouse::Event` | Plain objects, so there is nothing to close | Second |
 | `focus::Event::encode`, `paste::is_safe`, `paste::encode` | `focus.encode`, `paste.isSafe`, `paste.encode` | Second |
 | `on_pwd_changed`, `on_color_scheme`, `on_device_attributes`, `on_render_hold`, `on_reset` | `onPwdChanged`, `onColorScheme`, `onDeviceAttributes`, `onRenderHold`, `onReset` | Second |
-| `snapshot`, `osc`, `sgr`, `kitty`, `unicode`, `color` | The same names | When someone asks |
+| `on_desktop_notification`, `continuation_max_bytes`, `enable_resize_pull_scrollback` | `onDesktopNotification`, `continuationMaxBytes`, `resizePullScrollback` | Second |
+| `encode_snapshot`. `snapshot::Decoder`: `decode`, `ready`, `set_max_continuation_bytes`, `set_retain_continuation`, `set_compress_history_enabled` | `encodeSnapshot`. `snapshot.Decoder`: `decode`, `ready`, and the properties `maxContinuationBytes`, `retainContinuation`, `compressHistory` | Second, experimental |
+| `snapshot::IncrementalDecoder`: `terminal`, `next`, `source_offset`, `history_rows_primary`, `history_rows_alternate`. `Progress` | The same names. What `next` returns is a plain object, with `kind` `"page"` or `"image"` | Second, experimental |
+| `osc`, `sgr`, `kitty`, `unicode`, `color` | The same names | When someone asks |
 | `alloc`, `get_multi` | None | Never |
 
 **In the first release, but not used so far (step 3):** `cell_get`, because cells are decoded here from the bits they are packed in, `render_state_set`, which sets a dirty mark that `clean()` handles and rows to read beyond the screen, and `build_info`.
 
 **In the second release, but not used (step 7):** `selection_gesture_get_multi` and `search_get_multi`, which save nothing here, and `key_event_free`, `mouse_event_free`, and `selection_gesture_event_free`, because one native event of each kind serves the whole process.
 
-**Values of a terminal that are not bound yet:** Kitty images, clipboard limits, memory use, and checksum reports wait for a user.
+**Snapshots (step 8):** `snapshot_decoder_get_multi` would save nothing here. `snapshot_decoder_new` reads from a callback, and would let the history load while its bytes are still arriving. It has to answer at once, so it would block until they do. Here `ready()` needs only the first part, and `next()` all of it.
+
+**Values of a terminal that are not bound yet:** Kitty images, clipboard limits, and checksum reports wait for a user. Memory use is read inside `encodeSnapshot()`, and has no property.
 
 **Left out of `snapshot.cursor`:** `passwordInput`. The library only repeats what the program around it has told it, and version 1.1.0 has no call to tell it, so it would always be false.
 
-**Names that differ from libghostty-rs:** `Mode` also has `WIN32_INPUT`. `Formatter` has `selection` as a setting. `Key` has the names of `KeyboardEvent.code`: `"KeyA"`, `"ArrowUp"`. `terminal.paste` takes text, not a clipboard with several kinds of data. `gridRef(point)` takes `{ space, x, y }` in one object. `scrollViewport` takes `"top"`, `"bottom"`, `{ delta }`, `{ row }`, or `{ deltaPrompt }`.
+**Names that differ from libghostty-rs:** `IncrementalDecoder` has no `into_terminal`: its `terminal` is yours from the start. `readyLength(bytes)` is added, for where the part that `ready()` needs ends. `Mode` also has `WIN32_INPUT`. `Formatter` has `selection` as a setting. `Key` has the names of `KeyboardEvent.code`: `"KeyA"`, `"ArrowUp"`. `terminal.paste` takes text, not a clipboard with several kinds of data. `gridRef(point)` takes `{ space, x, y }` in one object. `scrollViewport` takes `"top"`, `"bottom"`, `{ delta }`, `{ row }`, or `{ deltaPrompt }`.
 
 Snapshots, rows and cells are copies that never change, so they are safe to keep. In Rust a row is valid until the next `update()`.
 
@@ -128,7 +133,8 @@ Names without the `ghostty_` prefix. The low-level code is generated for the fir
 
 **Snapshot**
 
-- Later: `snapshot_encode_buf`, `snapshot_decoder_new_buf`, `snapshot_decoder_free`, `snapshot_decoder_set`, `snapshot_decoder_ready`, `snapshot_decoder_next`, `snapshot_decoder_decode`, `snapshot_decoder_get`, `snapshot_decoder_get_multi`
+- Second: `snapshot_encode_buf`, `snapshot_decoder_new_buf`, `snapshot_decoder_free`, `snapshot_decoder_set`, `snapshot_decoder_ready`, `snapshot_decoder_next`, `snapshot_decoder_decode`, `snapshot_decoder_get`
+- Later: `snapshot_decoder_get_multi`
 - Never: `snapshot_encode` (H), `snapshot_encode_alloc`, `snapshot_decoder_new` (H)
 
 **Kitty graphics**

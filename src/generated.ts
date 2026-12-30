@@ -113,6 +113,14 @@ export const SECOND = {
   ghostty_terminal_paste: { args: ["ptr", "ptr", "ptr"], returns: "i32" }, // GhosttyResult (GhosttyTerminal terminal, const GhosttyPaste* paste, bool* out_pasted)
   ghostty_paste_is_safe: { args: ["ptr", "usize"], returns: "bool" }, // bool (const char* data, size_t len)
   ghostty_paste_encode: { args: ["ptr", "usize", "bool", "ptr", "usize", "ptr"], returns: "i32" }, // GhosttyResult (char* data, size_t data_len, bool bracketed, uint8_t* buf, size_t buf_len, size_t* out_written)
+  ghostty_snapshot_encode_buf: { args: ["ptr", "ptr", "usize", "ptr"], returns: "i32" }, // GhosttyResult (GhosttyTerminal terminal, uint8_t* buf, size_t buf_len, size_t* out_written)
+  ghostty_snapshot_decoder_new_buf: { args: ["ptr", "ptr", "ptr", "usize"], returns: "i32" }, // GhosttyResult (const GhosttyAllocator* allocator, GhosttySnapshotDecoder* decoder, const uint8_t* ptr, size_t len)
+  ghostty_snapshot_decoder_free: { args: ["ptr"], returns: "void" }, // void (GhosttySnapshotDecoder decoder)
+  ghostty_snapshot_decoder_set: { args: ["ptr", "i32", "ptr"], returns: "i32" }, // GhosttyResult (GhosttySnapshotDecoder decoder, GhosttySnapshotDecoderOption option, const void* value)
+  ghostty_snapshot_decoder_ready: { args: ["ptr", "ptr"], returns: "i32" }, // GhosttyResult (GhosttySnapshotDecoder decoder, GhosttyTerminal* terminal)
+  ghostty_snapshot_decoder_next: { args: ["ptr"], returns: "i32" }, // GhosttyResult (GhosttySnapshotDecoder decoder)
+  ghostty_snapshot_decoder_decode: { args: ["ptr", "ptr"], returns: "i32" }, // GhosttyResult (GhosttySnapshotDecoder decoder, GhosttyTerminal* terminal)
+  ghostty_snapshot_decoder_get: { args: ["ptr", "i32", "ptr"], returns: "i32" }, // GhosttyResult (GhosttySnapshotDecoder decoder, GhosttySnapshotDecoderData data, void* out)
 } as const;
 
 /** The rest of them. Each takes a struct by value, which Bun cannot pass, so here that struct is a pointer, for a C helper to follow. */
@@ -1138,6 +1146,44 @@ export const SizeReportSize = {
   columns: 2, // u16
   cell_width: 4, // u32
   cell_height: 8, // u32
+} as const;
+
+/** GhosttySnapshotDecoderData */
+export const SnapshotDecoderData = {
+  INVALID: 0,
+  MAX_CONTINUATION_BYTES: 1, // out: u64
+  SOURCE_OFFSET: 2, // out: u64
+  HISTORY_ROWS_PRIMARY: 3, // out: u64
+  HISTORY_ROWS_ALTERNATE: 4, // out: u64
+  PROGRESS_SCREEN: 5, // out: GhosttyTerminalScreen
+  PROGRESS_ROWS: 6, // out: u64
+  PROGRESS_REMAINING: 7, // out: u32
+  RETAIN_CONTINUATION: 8, // out: bool
+  COMPRESS_HISTORY: 9, // out: bool
+  KITTY_IMAGE_STORAGE_LIMIT: 10, // out: u64
+  PROGRESS_KIND: 11, // out: GhosttySnapshotDecoderProgressKind
+  PROGRESS_IMAGE_ID: 12, // out: u32
+  PROGRESS_IMAGE_FRAME: 13, // out: u32
+  PROGRESS_IMAGE_BYTES: 14, // out: u64
+  KITTY_IMAGES_PRIMARY: 15, // out: u32
+  KITTY_IMAGES_ALTERNATE: 16, // out: u32
+  KITTY_PENDING_BYTES_PRIMARY: 17, // out: u64
+  KITTY_PENDING_BYTES_ALTERNATE: 18, // out: u64
+} as const;
+
+/** GhosttySnapshotDecoderOption */
+export const SnapshotDecoderOption = {
+  INVALID: 0,
+  MAX_CONTINUATION_BYTES: 1, // in: u64
+  RETAIN_CONTINUATION: 2, // in: bool
+  COMPRESS_HISTORY: 3, // in: bool
+  KITTY_IMAGE_STORAGE_LIMIT: 4, // in: u64
+} as const;
+
+/** GhosttySnapshotDecoderProgressKind */
+export const SnapshotDecoderProgressKind = {
+  PAGE: 0,
+  IMAGE: 1,
 } as const;
 
 /** GhosttyString, a struct: its size, then where each field starts, in bytes. */

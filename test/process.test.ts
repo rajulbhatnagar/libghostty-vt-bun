@@ -47,14 +47,14 @@ describe.each(["JIT", "AOT"] as const)("in its own process, %s", (mode) => {
     ["small array shrunk in bell", "0 left, screen abtail"],
     ["large array shrunk in bell", "0 left, screen abtail"],
     ["large array given away in bell", "0 left, screen abtail"],
-    ["everything after close", `${Array(27 + 28 + 7).fill("Closed").join()}`],
-    ["changes in every callback", `${27 * 9} and ${27}: InCallback`],
+    ["everything after close", `${Array(31 + 30 + 7).fill("Closed").join()}`],
+    ["changes in every callback", `${31 * 10} and ${31}: InCallback`],
     ["stale references", "Stale,Stale,Stale,Stale,Stale,Closed"],
     ["reference to freed history", "Stale, after the library freed its memory"],
     ["reference kept from one callback to the next", "l,Stale,Stale,no error"],
     ["bad points", Array(12).fill("InvalidValue").join()],
     ["bad scrolling", Array(9).fill("InvalidValue").join()],
-    ["bad values", Array(24).fill("InvalidValue").join()],
+    ["bad values", Array(28).fill("InvalidValue").join()],
     ["bad answers to a size query", "InvalidValue,InvalidValue,InvalidValue,no error"],
     ["values that close the terminal while they are read", "Closed,Closed,Closed,Closed"],
     ["formatter misuse", "Closed,Closed,Closed,no error,Closed,InvalidValue,InvalidValue,InvalidValue,InvalidValue,InvalidValue"],
@@ -69,6 +69,12 @@ describe.each(["JIT", "AOT"] as const)("in its own process, %s", (mode) => {
     ["other objects after close", ["no error", ...Array(26).fill("Closed")].join()],
     ["events that close things while they are read", Array(7).fill("Closed").join()],
     ["an event from inside another", "[A a [65;30;97;1;0;1_"],
+    ["snapshots after close", "36 Closed, no error, alternate"],
+    ["loading in its own terminal's callbacks", "InCallback,no error,no error,Closed, other"],
+    ["bad snapshot values", Array(24).fill("InvalidValue").join()],
+    ["damaged, cut off, and foreign snapshots", "true, all InvalidValue"],
+    ["a snapshot changed while it is loaded", "fine"],
+    ["a terminal changed in every way while it loads", "true"],
     ["a second library or helper", "Library,Library,no error"],
   ])("%s", (name, expected) => {
     expect(outcome(name)).toEqual({ code: 0, signal: undefined, out: expected });
@@ -84,6 +90,12 @@ describe.each(["JIT", "AOT"] as const)("in its own process, %s", (mode) => {
   test("5,000 terminals opened, used, and closed do not grow memory", () => {
     const { before, after } = JSON.parse(outcome("5000 cycles").out);
     console.log(`${mode}: ${before} MB before 5,000 cycles, ${after} MB after`);
+    expect(after - before).toBeLessThan(15);
+  }, 60_000);
+
+  test("5,000 snapshots saved, loaded, and closed do not grow memory", () => {
+    const { before, after } = JSON.parse(outcome("5000 snapshots").out);
+    console.log(`${mode}: ${before} MB before 5,000 snapshots, ${after} MB after`);
     expect(after - before).toBeLessThan(15);
   }, 60_000);
 
@@ -106,6 +118,14 @@ describe.each(["JIT", "AOT"] as const)("in its own process, %s", (mode) => {
     console.log(`${mode}: ${freed.join(", ")} of 3,500 forgotten input objects of each kind freed, ${before} MB before, ${after} MB after`);
     for (const count of freed) expect(count).toBeGreaterThan(3400);
     expect(terminals).toBeGreaterThan(1700);
+    expect(after - before).toBeLessThan(30);
+  }, 60_000);
+
+  test("forgotten snapshot decoders are freed, whatever they had loaded, and their terminals too", () => {
+    const { before, after, freed, terminals } = JSON.parse(outcome("forgotten decoders").out);
+    console.log(`${mode}: ${freed} of 3,500 forgotten decoders freed, ${before} MB before, ${after} MB after`);
+    expect(freed).toBeGreaterThan(3400);
+    expect(terminals).toBeGreaterThan(2250);
     expect(after - before).toBeLessThan(30);
   }, 60_000);
 

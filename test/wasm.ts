@@ -114,14 +114,43 @@ export class WasmTerminal {
   readonly #iterator: number;
   readonly #cells: number;
 
-  constructor(cols: number, rows: number) {
-    this.#terminal = create("terminal_new", 0, cols, rows);
+  /** A new one, or the one with this handle. */
+  constructor(cols: number, rows: number, handle?: number) {
+    this.#terminal = handle ?? create("terminal_new", 0, cols, rows);
     this.#state = create("render_state_new", 1);
     this.#iterator = create("render_state_row_iterator_new", 2);
     this.#cells = create("render_state_row_cells_new", 3);
   }
 
   get handle(): number { return this.#terminal; }
+
+  /** Loads a snapshot: the usable screen, then its history one page at a time. */
+  static fromSnapshot(snapshot: Uint8Array): WasmTerminal {
+    const at = fn("wasm_alloc")(snapshot.length);
+    bytes(at, snapshot.length).set(snapshot);
+    const decoder = create("snapshot_decoder_new_buf", 5, at, snapshot.length);
+    ok(fn("snapshot_decoder_ready")(decoder, handles));
+    const terminal = view().getUint32(handles, true);
+    while (got(fn("snapshot_decoder_next")(decoder)));
+    fn("snapshot_decoder_free")(decoder);
+    fn("wasm_free")(at, snapshot.length);
+    return new WasmTerminal(0, 0, terminal);
+  }
+
+  encodeSnapshot(): Uint8Array {
+    fn("snapshot_encode_buf")(this.#terminal, 0, 0, scratch);
+    const length = view().getUint32(scratch, true), at = fn("wasm_alloc")(length);
+    ok(fn("snapshot_encode_buf")(this.#terminal, at, length, scratch));
+    const snapshot = bytes(at, length).slice();
+    fn("wasm_free")(at, length);
+    return snapshot;
+  }
+
+  /** Sets an option that is a size. */
+  setSize(option: "SCROLLBACK_MAX_BYTES" | "CONTINUATION_MAX_BYTES", size: number): void {
+    view().setUint32(scratch, size, true);
+    ok(fn("terminal_set")(this.#terminal, c.TerminalOption[option], scratch));
+  }
 
   vtWrite(data: string | Uint8Array): void {
     const all = typeof data === "string" ? new TextEncoder().encode(data) : data;

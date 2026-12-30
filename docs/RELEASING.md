@@ -35,14 +35,15 @@ The other platforms keep their results. Once the Mac has passed, the same run go
 
 1. Sign in to [npm](https://www.npmjs.com) and open **Staged Packages** in the account settings.
 2. Compare the version and the SHASUM of each package with the summary of the run.
-3. Approve the eight packages whose names end in a platform, in any order. With **Add to batch** it takes one sign-in. If your account does not have that yet, approve them one by one. **Leave `libghostty-vt-bun` out of the batch:** in a batch one package can fail while the others go through.
-4. Check that all eight are public. It can take a few minutes:
+3. **If Approve cannot be clicked yet, wait.** npm first checks every upload by itself, and keeps the button disabled until that is done. It takes a few minutes, and nothing is wrong.
+4. Approve the eight packages whose names end in a platform, in any order. With **Add to batch** it takes one sign-in. If your account does not have that yet, approve them one by one. **Leave `libghostty-vt-bun` out of the batch:** in a batch one package can fail while the others go through.
+5. Check that all eight are public. It can take a few minutes:
 
    ```sh
    bun scripts/release.ts public 0.2.0
    ```
 
-5. When it says so, approve `libghostty-vt-bun`.
+6. When it says so, approve `libghostty-vt-bun`.
 
 `npm stage approve <stage id>` does the same in a terminal. It needs npm 11.15 and Node 22.14, or newer.
 
