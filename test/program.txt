@@ -7,3 +7,4 @@ from a program
 {"copied":"written","clipboard":["]52;c;Y29waWVk\u0007","]52;p;Y29waWVk\u0007"]}
 {"osc":{"kind":"changeWindowTitle","title":"parsed"},"sgr":["bold","underline"],"widths":[1,2],"parsed":{"r":255,"g":128,"b":0},"contrast":21,"made":256,"library":"1.1.0"}
 {"told":["set 50"],"consumed":16,"answers":["ere","P>|program 1\u001b\\","ext/plain"],"rest":"^[[1","above":-1,"compressed":"complete","report":"^[[?997;1n"}
+{"at":[0,0],"size":[2,2],"rgba":[255,0,0,255,0,255,0,255,0,0,255,255,255,255,255,128]}

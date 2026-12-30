@@ -11,6 +11,7 @@ Unofficial [Bun](https://bun.com) bindings for [libghostty-vt](https://lib.ghost
 - `key`, `mouse`, `focus`, and `paste`: turn what a person does into the bytes a program expects
 - `Selection`, `SelectionGesture`, and `Search`: select, copy, and find text, history included
 - Callbacks for progress, shell prompts, and what else programs tell a terminal
+- `kittyGraphics`, `imagePlacements`, and `sys`: show the images that programs send with the Kitty graphics protocol
 - `encodeSnapshot()` and `snapshot`: save a whole terminal as bytes, and load it again. **Experimental**
 - `color`, `unicode`, `sgr`, `osc`, and `buildInfo`: colours, text widths, and single escape sequences, without a terminal
 
@@ -166,7 +167,7 @@ while (loading.next() !== null);           // or one call at a time, from a time
 - **To send the screen before the rest,** `snapshot.readyLength(bytes)` says how many bytes `ready()` needs. That is 70 KB of 15 MB for a terminal with 64,000 rows.
 - **`encodeSnapshot()` throws a `GhosttyError` with the code `"MidSequence"` when it is not possible right now,** because the output so far ends in the middle of an escape sequence. Try again once `isVtGround` is true. With `continuationMaxBytes` set, the unfinished part is kept and saved too, so this happens only for longer ones.
 - **Damaged, cut off, or foreign bytes throw** `"InvalidValue"`. What `next()` loaded before that stays good. The checksums find accidents, not forgeries, so load only what comes from a program you trust.
-- **Not saved:** callbacks, how far it is scrolled, the selection, `continuationMaxBytes`, `clipboardWriteMaxBytes`, and `resizePullScrollback`. Set them again.
+- **Not saved:** callbacks, how far it is scrolled, the selection, `continuationMaxBytes`, `clipboardWriteMaxBytes`, `resizePullScrollback`, and the settings for images. Set them again. The limit for images is one of the `Decoder` too, because it decides what is loaded.
 - The official WebAssembly file of the same version loads these snapshots, and the other way round. **One gap in the library: a snapshot made by WebAssembly loses its links here** where only one or two are close together. The text stays. Snapshots made here keep theirs everywhere.
 - A snapshot holds everything that was printed, passwords included.
 
@@ -236,6 +237,39 @@ search.selectNext();       // goes to the newest match and scrolls to it. Again 
 
 `SelectionGesture` turns presses, drags, and double clicks into selections. A `Selection` is for use at once, like a `GridRef`. To keep a place, use `terminal.trackGridRef()`, which follows its cell when the terminal scrolls or changes size.
 
+### Images
+
+A program can send images with the Kitty graphics protocol. The library stores them and works out where they go, and you draw them. This is a frame of an app that draws on a graphics card:
+
+```ts
+import { sys } from "libghostty-vt-bun";
+
+sys.setPngDecoder(sys.decodePng);          // once. Without it, PNG images are refused
+terminal.resize(cols, rows, cellWidth, cellHeight); // in pixels. Without the last two there are no placements
+const textures = new Map<bigint, Texture>();
+
+function frame() {
+  const next = terminal.kittyGraphics.tickAnimation(performance.now()); // when the next picture is due, or null
+  const snapshot = renderState.update(terminal);
+  for (const placement of snapshot.imagePlacements) { // in the order to draw them
+    let texture = textures.get(placement.imageGeneration);
+    if (texture === undefined) {
+      const image = terminal.kittyGraphics.image(placement.imageId)!;
+      texture = upload(image.rgba()!, image.width, image.height); // your own copy
+      textures.set(placement.imageGeneration, texture);
+    }
+    drawImage(texture, placement); // its layer, cell, size, and part of the image
+  }
+}
+```
+
+- **What changed:** `snapshot.dirty` does not count images. `snapshot.imagePlacementsGeneration` is another number whenever `imagePlacements` is another list, so you can keep what you made from it. `imageGeneration` is another number whenever the pixels are, and no two images share one, also of different terminals. So one map can serve them all. Remove the textures that no list uses any more.
+- **`rgba()` and `data()` return a copy that is yours.** They throw a `GhosttyError` with the code `"Stale"` if the image was replaced or removed since you got it. Ask for it again then.
+- **Do not draw the character U+10EEEE.** It stands for a piece of an image, which is in the list.
+- **Memory:** `kittyImageStorageLimit` holds for each of a terminal's two screens. It starts at 10 MB, enough for one photo of 1920x1080 and not for two. A program can also send packed data that takes up to 400 MB for a moment, whatever the limit. macOS 26 on Apple silicon can go on counting such memory as used until it needs the room.
+- **Images from files are off,** and any program can ask for them, also one on another computer. Read what `isKittyImageFromFileAllowed`, `kittyImageTempFileDir`, and `isKittyImageFromSharedMemAllowed` say before you turn them on.
+- **The PNG decoder and `sys.setLogger()` serve all terminals of a thread.** A `Worker` sets its own. A broken image never makes `vtWrite` throw: the logger gets the reason.
+
 ### Without a terminal
 
 ```ts
@@ -281,7 +315,7 @@ bun test/bench.ts          # speed
 bun test/bench-snapshot.ts # speed and memory of saving and loading 64 MiB of history
 ```
 
-`build:library` makes two files in `prebuilds/<platform>/`: the library, and a small helper from [native/helper.c](native/helper.c). Bun cannot pass a C struct by value, and the helper does that for eight functions and three callbacks. The library is built from the libghostty-vt 1.1.0 source in about 3 minutes, after a check of its signature. For Windows it is the official file from the same signed release. None of these files is in git.
+`build:library` makes two files in `prebuilds/<platform>/`: the library, and a small helper from [native/helper.c](native/helper.c). Bun cannot pass a C struct by value, and the helper does that for eight functions and three callbacks. It also gives each thread its own PNG decoder and logger. The library is built from the libghostty-vt 1.1.0 source in about 3 minutes, after a check of its signature. For Windows it is the official file from the same signed release. None of these files is in git.
 
 Without a name it builds for the machine it runs on, and one machine can build for all of them:
 
@@ -295,7 +329,7 @@ The names are `darwin-arm64`, `darwin-x64`, `linux-arm64`, `linux-x64`, `linux-a
 
 [The workflow](.github/workflows/test.yml) builds all of them and the packages, runs every test on each platform, and installs the packages there.
 
-The tests replay [recordings](test/recordings) of a shell, `less`, `vim`, and `tmux`, and compare every cell with the official WebAssembly build of the library, and so do the tests of keys, mouse, paste, selection, and search. Snapshots go from each library to the other. One test drives the real `vim`, and is skipped where there is none, and on Windows. `fetch:wasm` downloads that and checks its signature. `bun scripts/record.ts` makes new recordings.
+The tests replay [recordings](test/recordings) of a shell, `less`, `vim`, and `tmux`, and compare every cell with the official WebAssembly build of the library, and so do the tests of keys, mouse, paste, selection, and search. Snapshots go from each library to the other. The WebAssembly file has no images, so those are compared with the library called one value at a time. One test drives the real `vim`, and is skipped where there is none, and on Windows. `fetch:wasm` downloads that and checks its signature. `bun scripts/record.ts` makes new recordings.
 
 ### The packages
 

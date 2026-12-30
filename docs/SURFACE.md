@@ -2,12 +2,12 @@
 
 Counted from the libghostty-vt 1.1.0 headers: **216 functions, 87 enums, 63 structs, 31 callback types**. The Linux library exports 211 of the functions, exactly the header list without the 5 that exist only for WebAssembly.
 
-"First" is the first release, "Second" the one after. "Later" is bound when a use needs it. "Never" has a better way. `scripts/generate.ts` reads these marks from the lists under "Every function", and stops if a function is missing from them.
+"First" is the first release, "Second" the one after. "Later" would be bound when a use needs it, but nothing is left there. "Never" has a better way. `scripts/generate.ts` reads these marks from the lists under "Every function", and stops if a function is missing from them.
 
 | Group | Functions | First | Second | Later | Never | Why |
 |---|---:|---:|---:|---:|---:|---|
 | Terminal: create, feed, resize, settings | 18 | 9 | 6 | 0 | 3 | First release needs 9. Writing up to a boundary, the unfinished sequence, and compressing came with step 11. |
-| Screen and cells | 43 | 22 | 5 | 5 | 11 | The core of the package, with single-cell lookups. References that follow a cell come second. Image drawing calls wait. Split updates, `get_multi`, and calls for each cell gain nothing here: see below. Style helpers are plain JavaScript. |
+| Screen and cells | 43 | 22 | 9 | 0 | 12 | The core of the package, with single-cell lookups. References that follow a cell, and where to draw images, come second. Split updates, `get_multi` for rows and cells, and calls for each cell gain nothing here: see below. Style helpers are plain JavaScript. |
 | Text, VT and HTML export | 7 | 4 | 0 | 0 | 3 | The caller-buffer call covers everything. Output includes history unless a selection is set. The allocating and streaming forms are never needed. |
 | Selection | 19 | 0 | 19 | 0 | 0 | Needed only for a UI with a mouse. |
 | Search | 10 | 0 | 10 | 0 | 0 | Finding text in history. |
@@ -15,13 +15,13 @@ Counted from the libghostty-vt 1.1.0 headers: **216 functions, 87 enums, 63 stru
 | Replies: colour scheme, size, modes | 3 | 0 | 3 | 0 | 0 | Stand-alone encoders, for telling a program that something changed when it has not asked. A terminal answers questions itself, but about colour scheme and size only once their callbacks are set. |
 | OSC and SGR parsing | 17 | 0 | 12 | 0 | 5 | For a sequence without a terminal around it. The 5 are for languages that cannot read a struct, or not needed because every attribute is read at once. |
 | Snapshot | 12 | 0 | 8 | 0 | 4 | Saving a terminal and loading it again. Marked experimental: the byte format may change in any release. |
-| Kitty graphics | 17 | 0 | 0 | 17 | 0 | Useless without a renderer. Bind if someone asks. |
+| Kitty graphics | 17 | 0 | 12 | 0 | 5 | For a program that draws the terminal itself. One call gives what four others give one by one, so those are left out. |
 | Colour and Unicode helpers | 13 | 0 | 10 | 0 | 3 | Themes, palettes, contrast, and how wide text is. Two are plain JavaScript here, because that is faster. |
-| System hooks | 2 | 0 | 0 | 2 | 0 | Log and PNG hooks. Process-wide settings, so they need care. |
+| System hooks | 2 | 0 | 2 | 0 | 0 | Log and PNG hooks. The library has one of each for the whole process. The helper gives each thread its own. |
 | Version and layout manifest | 4 | 3 | 0 | 0 | 1 | Load-time checks depend on these. |
-| Allocator | 2 | 0 | 0 | 0 | 2 | Never. A JavaScript allocator called from native code adds risk and gains nothing. The caller-buffer calls avoid `ghostty_free`. |
+| Allocator | 2 | 0 | 1 | 0 | 1 | Not public. The pixels of a PNG must be in memory from `ghostty_alloc`, which the library then frees. A JavaScript allocator called from native code adds risk and gains nothing. The caller-buffer calls avoid `ghostty_free`. |
 | WebAssembly only | 5 | 0 | 0 | 0 | 5 | Never. Not in the native library. |
-| **Total** | **216** | **38** | **105** | **24** | **49** | |
+| **Total** | **216** | **38** | **124** | **0** | **54** | |
 
 ## Callbacks
 
@@ -31,7 +31,8 @@ Counted from the libghostty-vt 1.1.0 headers: **216 functions, 87 enums, 63 stru
 | Second (8) | Folder changed, colour scheme query, device attributes, render hold, reset, notification, clipboard read and write |
 | Second, with step 11 (5) | Progress, program status, shell prompt marks, unknown sequence, window resize |
 | Second, through the C helper (3) | Version query and enquiry (step 11). They return a struct by value, which a Bun callback cannot do. So the function in the helper asks a Bun callback for an address and a length, and returns those. Unset, the library reports "libghostty" for the first and sends nothing for the second. The reader that `terminal_paste` takes its data from is handed a struct by value, which a Bun callback cannot take either |
-| Never (11) | 4 allocator, 2 reader and writer, 2 clipboard replies as bound types (the binding calls them), 3 process-wide hooks unless images are added |
+| Second, for every terminal at once (2) | PNG decoder and logger (step 12) |
+| Never (9) | 4 allocator, 2 reader and writer, 2 clipboard replies as bound types (the binding calls them), and the source of random numbers. The library has a good one of its own on all eight platforms, and a worse one in its place would be hard to notice |
 
 ## Names, next to the Rust bindings
 
@@ -77,8 +78,18 @@ The interface follows [libghostty-rs](https://github.com/uzaaft/libghostty-rs) 0
 | `Rgb::parse`, `parse_x11_color`, `luminance`, `perceived_luminance`, `contrast`. `X11ColorNames` | `color.parse`, `parseX11Color`, `luminance`, `perceivedLuminance`, `contrast`, `x11ColorNames()`, all functions, because a colour is a plain object here | Second |
 | `Palette`: `default`, `parse_palette_entry`, `generate`. `PaletteIndex`, `PaletteMask` | `color.defaultPalette`, `parsePaletteEntry`, `generatePalette`, `PaletteIndex`. A palette is an array, and the mask a list of numbers, `skip` | Second |
 | `build_info`: `supports_simd`, `optimize_mode`, `version_string` and the rest. `Feature::is_supported` | `buildInfo`, the same names. `isSupported(feature)` | First |
-| `kitty` | The same name | When someone asks |
-| `alloc`, `get_multi` | None | Never |
+| `Snapshot::image_placements_generation`. `ImageIterator`: `image_id`, `image_generation`, `layer`, `z`, `viewport_col` and so on. `ImageLayer`, `ImageProtocol` | `snapshot.imagePlacementsGeneration`. `snapshot.imagePlacements`, an array of objects with the same names, in the order to draw them | Second |
+| `kitty_graphics()`. `kitty::graphics::Graphics`: `image`, `generation`, `tick_animation` | `kittyGraphics`, then the same names | Second |
+| `kitty::graphics::Image`: `id`, `number`, `width`, `height`, `format`, `expected_len`, `generation`, `data` | The same names. `data()` is a copy. `rgba()` is added | Second |
+| `kitty::graphics::PlacementIterator`, `set_layer`. `PlacementIteration`: `z`, `rect`, `render_info` and so on | `kittyGraphics.placements(layers)`, an array of objects with the same names | Second |
+| `pixel_size`, `grid_size`, `viewport_pos`, `source_rect` | `renderInfo`: `pixelSize`, `gridSize`, `viewport`, `sourceRect` | Second |
+| `kitty_image_storage_limit`, `kitty_image_temp_file_dir`, `set_kitty_apc_max_bytes` | `kittyImageStorageLimit`, `kittyImageTempFileDir`, `kittyApcMaxBytes` | Second |
+| `is_kitty_image_from_file_allowed` and `allow_kitty_image_from_file`. The same for `shared_mem` | One property: `isKittyImageFromFileAllowed`, `isKittyImageFromSharedMemAllowed` | Second |
+| `has_kitty_virtual_placeholder` | `gridRef(point).row.hasKittyVirtualPlaceholder` | Second |
+| `sys::PNG_DECODER.install`, `DecodePng`, `DecodedImage`, `RustPngDecoder` | `sys.setPngDecoder(decoder)`, a function, `DecodedImage`, `sys.decodePng` | Second |
+| `sys::LOGGER.install`, `Logger`, `Level`, `LogStderr` | `sys.setLogger(logger)`, a function, `LogLevel`, `"stderr"` | Second |
+| `snapshot::Decoder::kitty_image_storage_limit`, `IncrementalDecoder::kitty_images_primary`, `kitty_pending_bytes_primary` | The same names | Second, experimental |
+| `alloc`, `get_multi` | None. Where they help, they are used inside | Never |
 
 **In the first release, but not used so far (step 3):** `cell_get`, because cells are decoded here from the bits they are packed in. `render_state_set` is used since step 11, for `overscan`.
 
@@ -101,6 +112,13 @@ The interface follows [libghostty-rs](https://github.com/uzaaft/libghostty-rs) 0
 - **Never:** `sgr_reset`, because `setParams` reads all the attributes at once, so no memory is left to free. `sgr_attribute_tag`, `sgr_attribute_value`, `sgr_unknown_full`, `sgr_unknown_partial`, and `color_rgb_get`, which read a struct for languages that cannot.
 - **Not in the library:** what is in most OSC sequences. It gives the title and the unknown ones, and for the others only which kind they are. A terminal has the rest.
 
+**Images (step 12):**
+- `image_get_multi` and `placement_get_multi` are used. They read the 19 values of one placement in 0.08 us instead of 0.11 us, and in 0.14 us instead of 0.82 us ahead of time.
+- `render_state_image_iterator_free` and `kitty_graphics_placement_iterator_free` are never called, because one iterator of each kind serves the whole process.
+- `ghostty_alloc` was "never" before. The PNG hook cannot work without it.
+- **Left out:** the `compression` of an image and the format `"png"`, because the library unpacks everything before it stores it. The `userdata` of the hooks, which a function in JavaScript does not need. `SECURE_RANDOM_SOURCE`: see the callbacks above. `ImageProtocol` as a type, because there is only `"kitty"`, and another one from a later library is skipped.
+- **The hooks can be set and changed at any time.** In Rust they cannot change once the library is in use, because they serve all threads. Here each thread has its own.
+
 **Left out of drawing (step 11):**
 
 - `render_state_begin_update` and `render_state_end_update` split an update, so that another thread can write to the terminal during the second half. A terminal here belongs to one JavaScript thread, so there is nobody to let in.
@@ -108,7 +126,7 @@ The interface follows [libghostty-rs](https://github.com/uzaaft/libghostty-rs) 0
 - `render_state_row_cells_next` is a call for each cell, which is what `row.data` is there to avoid: 4,800 calls for a full screen, at about 40 ns each ahead of time.
 - `render_state_row_get_multi` would read a row's id, cells, and selection with one call. Measured with the id and the cells: 116 instead of 118 us for a frame of 40 rows that scrolled, ahead of time. That is within the noise. The other `get_multi` calls are made less often, or not at all.
 
-**Values of a terminal that are not bound yet:** Kitty images. The library can also be told to accept the glyph protocol, but it has no call to read the glyphs a program sends, so there is nothing to draw.
+**Values of a terminal that are not bound:** The library can be told to accept the glyph protocol, but it has no call to read the glyphs a program sends, so there is nothing to draw.
 
 **Selection gestures (step 11):** everything `Gesture::query` can be asked in Rust is a property here: `clickCount`, `dragged`, `autoscroll`, `behavior`, and `anchor`.
 
@@ -139,9 +157,8 @@ Names without the `ghostty_` prefix. The low-level code is generated for the fir
 **Screen and cells**
 
 - First: `grid_ref_cell`, `grid_ref_row`, `grid_ref_graphemes`, `grid_ref_hyperlink_uri`, `grid_ref_style`, `render_state_new`, `render_state_free`, `render_state_update`, `render_state_clean`, `render_state_get`, `render_state_set`, `render_state_row_iterator_new`, `render_state_row_iterator_free`, `render_state_row_iterator_next`, `render_state_row_iterator_next_dirty`, `render_state_row_get`, `render_state_row_cells_new`, `render_state_row_cells_select`, `render_state_row_cells_get`, `render_state_row_cells_free`, `cell_get`, `row_get`
-- Second: `tracked_grid_ref_free`, `tracked_grid_ref_has_value`, `tracked_grid_ref_point`, `tracked_grid_ref_set` (H), `tracked_grid_ref_snapshot`
-- Later: `render_state_image_iterator_new`, `render_state_image_iterator_free`, `render_state_image_iterator_next`, `render_state_image_get`, `render_state_image_get_multi`
-- Never: `style_default`, `style_is_default`, `render_state_begin_update`, `render_state_end_update`, `render_state_row_set`, `render_state_row_cells_next`, `render_state_get_multi`, `render_state_row_get_multi`, `render_state_row_cells_get_multi`, `cell_get_multi`, `row_get_multi`
+- Second: `tracked_grid_ref_free`, `tracked_grid_ref_has_value`, `tracked_grid_ref_point`, `tracked_grid_ref_set` (H), `tracked_grid_ref_snapshot`, `render_state_image_iterator_new`, `render_state_image_iterator_next`, `render_state_image_get`, `render_state_image_get_multi`
+- Never: `style_default`, `style_is_default`, `render_state_begin_update`, `render_state_end_update`, `render_state_row_set`, `render_state_row_cells_next`, `render_state_get_multi`, `render_state_row_get_multi`, `render_state_row_cells_get_multi`, `cell_get_multi`, `row_get_multi`, `render_state_image_iterator_free`
 
 **Text, VT and HTML export**
 
@@ -177,7 +194,8 @@ Names without the `ghostty_` prefix. The low-level code is generated for the fir
 
 **Kitty graphics**
 
-- Later: `kitty_graphics_get`, `kitty_graphics_animation_tick`, `kitty_graphics_image`, `kitty_graphics_image_get`, `kitty_graphics_image_get_multi`, `kitty_graphics_placement_iterator_new`, `kitty_graphics_placement_iterator_free`, `kitty_graphics_placement_iterator_set`, `kitty_graphics_placement_next`, `kitty_graphics_placement_get`, `kitty_graphics_placement_get_multi`, `kitty_graphics_placement_rect`, `kitty_graphics_placement_pixel_size`, `kitty_graphics_placement_grid_size`, `kitty_graphics_placement_viewport_pos`, `kitty_graphics_placement_source_rect`, `kitty_graphics_placement_render_info`
+- Second: `kitty_graphics_get`, `kitty_graphics_animation_tick`, `kitty_graphics_image`, `kitty_graphics_image_get`, `kitty_graphics_image_get_multi`, `kitty_graphics_placement_iterator_new`, `kitty_graphics_placement_iterator_set`, `kitty_graphics_placement_next`, `kitty_graphics_placement_get`, `kitty_graphics_placement_get_multi`, `kitty_graphics_placement_rect`, `kitty_graphics_placement_render_info`
+- Never: `kitty_graphics_placement_iterator_free`, `kitty_graphics_placement_pixel_size`, `kitty_graphics_placement_grid_size`, `kitty_graphics_placement_viewport_pos`, `kitty_graphics_placement_source_rect`
 
 **Colour and Unicode helpers**
 
@@ -186,7 +204,7 @@ Names without the `ghostty_` prefix. The low-level code is generated for the fir
 
 **System hooks**
 
-- Later: `sys_set`, `sys_log_stderr`
+- Second: `sys_set`, `sys_log_stderr`
 
 **Version and layout manifest**
 
@@ -195,7 +213,8 @@ Names without the `ghostty_` prefix. The low-level code is generated for the fir
 
 **Allocator**
 
-- Never: `alloc`, `free`
+- Second: `alloc`
+- Never: `free`
 
 **WebAssembly only**
 

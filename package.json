@@ -1,6 +1,6 @@
 {
   "name": "libghostty-vt-bun",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Unofficial Bun bindings for libghostty-vt, the terminal library from the Ghostty project",
   "license": "MIT",
   "type": "module",

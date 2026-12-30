@@ -14,7 +14,7 @@ export type ErrorCode =
   | "Closed"
   /** The terminal was changed from inside its own callback, or something that follows it was. */
   | "InCallback"
-  /** A `GridRef` or `Selection` was used after its terminal changed, or the matches of a `Search` were. */
+  /** A `GridRef` or `Selection` was used after its terminal changed, or the matches of a `Search` were. Or an image was replaced before its pixels were read. */
   | "Stale"
   /** `terminal.encodeSnapshot()` is not possible right now, because the output so far ends in the middle of a sequence. Try again after more output. */
   | "MidSequence"

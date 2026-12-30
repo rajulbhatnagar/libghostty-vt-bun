@@ -49,7 +49,7 @@ describe.each(["JIT", "AOT"] as const)("in its own process, %s", (mode) => {
     ["large array given away in bell", "0 left, screen abtail"],
     ["small array shrunk while it is written until a boundary", "no error, 0 left, screen abtail"],
     ["large array given away while it is written until a boundary", "InvalidValue, 0 left, screen abtail"],
-    ["everything after close", `${Array(50 + 41 + 7).fill("Closed").join()}`],
+    ["everything after close", `${Array(55 + 47 + 7).fill("Closed").join()}`],
     ["changes in every callback", "15,1,8 times, progress,status,prompt,window,unknown,enquiry,version,paste: InCallback"],
     ["stale references", "Stale,Stale,Stale,Stale,Stale,Closed"],
     ["reference to freed history", "Stale, after the library freed its memory"],
@@ -87,6 +87,32 @@ describe.each(["JIT", "AOT"] as const)("in its own process, %s", (mode) => {
   ])("%s", (name, expected) => {
     expect(outcome(name)).toEqual({ code: 0, signal: undefined, out: expected });
   });
+
+  test.each([
+    ["bad image values", Array(54).fill("InvalidValue").join()],
+    ["layers that close the terminal while they are read", "Closed"],
+    ["damaged commands and pictures", "fine"],
+    ["bombs", "15 kept, little memory"],
+    ["messages on stderr", expect.stringMatching(/^done\n\[warning\]\(libghostty-vt-bun\): a PNG image was refused: .*\n\[warning\]\(kitty_gfx\): [^\n]*$/)],
+    ["workers", "without: 0 there, 16 here; with: 4 there, 16 here; 16 after both ended"],
+    ["a logger that throws", expect.stringMatching(/^mine(,mine)* after [1-9]$/)],
+  ])("images: %s", (name, expected) => {
+    expect(outcome(name)).toEqual({ code: 0, signal: undefined, out: expected });
+  });
+
+  test("5,000 terminals with images do not grow memory", () => {
+    const { before, after } = JSON.parse(outcome("5000 terminals with images").out);
+    console.log(`${mode}: ${before} MB before 5,000 terminals with images, ${after} MB after`);
+    expect(after - before).toBeLessThan(15);
+  }, 60_000);
+
+  test("forgotten terminals with images are freed", () => {
+    const { before, after, freed, states } = JSON.parse(outcome("forgotten images").out);
+    console.log(`${mode}: ${freed} of 3,500 forgotten terminals with images freed, ${before} MB before, ${after} MB after`);
+    expect(freed).toBeGreaterThan(3400);
+    expect(states).toBeGreaterThan(3400);
+    expect(after - before).toBeLessThan(30);
+  }, 60_000);
 
   test("control: a real crash is noticed", () => {
     // Not from the folder that is removed at the end: Windows on arm64 keeps the folder of a crashed program in use until the tests end.

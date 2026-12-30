@@ -114,6 +114,8 @@ export interface GridRow {
   readonly isWrapped: boolean;
   /** It goes on from the row before. */
   readonly isWrapContinuation: boolean;
+  /** Some of its cells have the character U+10EEEE, which stands for a piece of an image. Do not draw it as text. */
+  readonly hasKittyVirtualPlaceholder: boolean;
   readonly semanticPrompt: SemanticPrompt;
 }
 
@@ -173,6 +175,7 @@ export class GridRef {
     return {
       isWrapped: rowValue(c.RowData.WRAP) !== 0,
       isWrapContinuation: rowValue(c.RowData.WRAP_CONTINUATION) !== 0,
+      hasKittyVirtualPlaceholder: rowValue(c.RowData.KITTY_VIRTUAL_PLACEHOLDER) !== 0,
       semanticPrompt: PROMPTS[rowValue(c.RowData.SEMANTIC_PROMPT)] ?? "none",
     };
   }

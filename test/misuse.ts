@@ -1,7 +1,8 @@
 // Every mistake runs in a process of its own, because the failure to look for is the process ending.
 // Usage: misuse.ts <library> <helper> <case>. Prints what the case came to.
 import { dlopen, ptr, type Pointer } from "bun:ffi";
-import { Boundary, buildInfo, color, focus, Formatter, GhosttyError, key, loadLibrary, Mode, mouse, osc, paste, RenderState, Search, SelectionGesture, sgr, snapshot, Terminal, unicode, type GridRef, type Point, type Rgb, type ScrollViewport, type Selection, type ClipboardReadReply } from "../src/index.ts";
+import { deflateSync } from "node:zlib";
+import { Boundary, buildInfo, color, focus, Formatter, GhosttyError, key, loadLibrary, Mode, mouse, osc, paste, RenderState, Search, SelectionGesture, sgr, snapshot, sys, Terminal, unicode, type GridRef, type Point, type Rgb, type ScrollViewport, type Selection, type ClipboardReadReply } from "../src/index.ts";
 import { native, type Library } from "../src/library.ts";
 
 const [library, helper, name] = process.argv.slice(-3) as [string, string, string];
@@ -128,6 +129,8 @@ const changes = (terminal: Terminal): (() => unknown)[] => [
   () => terminal.onUnknownSequence(null), () => terminal.onEnquiry(null), () => terminal.onXtversion(null),
   () => { terminal.titleReport = true; }, () => { terminal.terminfoName = "x"; }, () => { terminal.unknownMaxBytes = 1; }, () => { terminal.apcMaxBytes = 1; },
   () => { terminal.xtChecksumReport = true; }, () => { terminal.xtChecksumExtension = 1; },
+  () => { terminal.kittyImageStorageLimit = 1; }, () => { terminal.kittyApcMaxBytes = 1; }, () => { terminal.isKittyImageFromFileAllowed = false; },
+  () => { terminal.kittyImageTempFileDir = null; }, () => { terminal.isKittyImageFromSharedMemAllowed = false; },
   // These do not change it, but they work on its insides.
   () => terminal.continuation(),
   () => terminal.encodeSnapshot(),
@@ -140,6 +143,7 @@ const PROPERTIES = [
   "isVtGround", "didVtProcessingError", "fgColor", "colorPalette", "selection", "mouseShape", "kittyKeyboardFlags", "defaultCursorStyle", "defaultCursorBlink",
   "continuationMaxBytes", "resizePullScrollback", "clipboardWriteMaxBytes", "titleReport", "terminfoName", "unknownMaxBytes", "apcMaxBytes", "xtChecksumReport", "xtChecksumExtension",
   "cursorSgrStyle", "mouseShiftCapture", "memoryUsage", "compressionActivity",
+  "kittyGraphics", "kittyImageStorageLimit", "kittyApcMaxBytes", "isKittyImageFromFileAllowed", "kittyImageTempFileDir", "isKittyImageFromSharedMemAllowed",
 ] as const satisfies readonly (keyof Terminal)[];
 
 const parts = (ref: GridRef): (() => unknown)[] => [() => ref.cell, () => ref.row, () => ref.style, () => ref.text, () => ref.hyperlinkUri];
@@ -622,6 +626,16 @@ const cases: Record<string, () => string> = {
 
 const megabytes = () => Math.round(process.memoryUsage.rss() / 1024 / 1024);
 
+/**
+ * Makes sure that freed memory does not count as used any more. macOS 26 on arm64 keeps the last 64 blocks of more than 2 MB that were
+ * freed, and counts them until it needs the room. So this frees more than that, which nobody wrote to. What was never freed still counts.
+ */
+function forgetFreedBlocks(): void {
+  const raw = dlopen(library, { ghostty_alloc: { args: ["ptr", "usize"], returns: "ptr" }, ghostty_free: { args: ["ptr", "ptr", "usize"], returns: "void" } }).symbols;
+  const size = 3 * 1024 * 1024, blocks = Array.from({ length: 100 }, () => raw.ghostty_alloc(null, size));
+  for (const block of blocks) raw.ghostty_free(null, block, size);
+}
+
 const settle = async () => { for (let i = 0; i < 5; i++) { Bun.gc(true); await Bun.sleep(5); } };
 
 /** Counts the calls to one of the library's free functions from here on. */
@@ -835,5 +849,147 @@ const longCases: Record<string, () => Promise<string>> = {
   },
 };
 
+const image = (keys: string, data: Uint8Array | string = ""): string => `\x1b_G${keys};${Buffer.from(data).toString("base64")}\x1b\\`;
+function openForImages(): Terminal {
+  const terminal = open();
+  terminal.resize(20, 4, 10, 20);
+  return terminal;
+}
+/** 2 by 2 pixels: red, green, blue, and white that is half clear. */
+const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAE0lEQVR4nGP4z8DwHwyBNAg0AABJSQl4KKDbdwAAAABJRU5ErkJggg==", "base64");
+/** An image with two pictures that take turns. */
+const PLAYING = image("a=T,f=32,s=1,v=1,i=1,z=-1", "abcd") + image("a=f,f=32,s=1,v=1,i=1,z=40", "efgh") + "\x1b_Ga=a,i=1,s=3,v=1,r=1,z=40\x1b\\";
+
+function fromWorker(own: boolean): string {
+  if (own) sys.setPngDecoder(() => ({ width: 1, height: 1, data: new Uint8Array(4) }));
+  const terminal = openForImages();
+  terminal.vtWrite(image("a=T,f=100,i=1", PNG));
+  postMessage(terminal.kittyGraphics.image(1)?.data()!.length ?? 0);
+  return "";
+}
+
+const imageCases: Record<string, () => string | Promise<string>> = {
+  "bad image values": () => {
+    const terminal = open(), { kittyGraphics } = terminal, decoder = new snapshot.Decoder(everyRecord()), wrong = (value: unknown) => value as never;
+    return [
+      ...[-1, 0.5, 2 ** 32, NaN, "1", null, undefined].map((id) => () => kittyGraphics.image(wrong(id))),
+      ...[-1, NaN, Infinity, 2 ** 60, "1", null, 5n].map((now) => () => kittyGraphics.tickAnimation(wrong(now))),
+      ...["aboveText", 5, null, ["nowhere"], [0], Array(1)].map((layers) => () => kittyGraphics.placements(wrong(layers))),
+      ...[-1, 0.5, "5", null, undefined, 2 ** 60].flatMap((limit) => [() => { terminal.kittyImageStorageLimit = wrong(limit); }, () => { decoder.kittyImageStorageLimit = wrong(limit); }]),
+      ...[-1, "5", undefined].map((limit) => () => { terminal.kittyApcMaxBytes = wrong(limit); }),
+      ...["", "relative", "/a\0b", 5, undefined].map((folder) => () => { terminal.kittyImageTempFileDir = wrong(folder); }),
+      () => { terminal.isKittyImageFromFileAllowed = wrong(1); }, () => { terminal.isKittyImageFromSharedMemAllowed = wrong("yes"); },
+      ...[undefined, 5, {}, "stderr"].map((hook) => () => sys.setPngDecoder(wrong(hook))), ...[undefined, 5, {}, "stdout"].map((hook) => () => sys.setLogger(wrong(hook))),
+      ...[undefined, null, "png", [1]].map((data) => () => sys.decodePng(wrong(data))),
+    ].map(attempt).join();
+  },
+  "layers that close the terminal while they are read": () => {
+    const terminal = openForImages(), { kittyGraphics } = terminal;
+    terminal.vtWrite(PLAYING);
+    return attempt(() => kittyGraphics.placements(new Proxy(["aboveText" as const], { get(of, key) { terminal.close(); return Reflect.get(of, key); } })));
+  },
+  "damaged commands and pictures": () => {
+    const next = random(7), alphabet = "aftsvSOximIpqcrzPQUCdXYwhHV=,;0123456789-/+AZ\x1b\\\x9c\x18";
+    let seen = 0;
+    for (let round = 0; round < 60; round++) {
+      const terminal = openForImages(), state = new RenderState();
+      sys.setPngDecoder(round % 3 === 0 ? sys.decodePng : round % 3 === 1 ? () => ({ width: next(5), height: next(5), data: new Uint8Array(next(80)) }) : () => { throw new Error("no"); });
+      for (let step = 0; step < 150; step++) {
+        const parts = [PLAYING, image("a=T,f=100,i=2,U=1,c=2,r=2", PNG) + "\x1b[38;5;2m\u{10EEEE}\u0305\u0305\x1b[m", image(`a=T,f=32,s=${next(2 ** 32)},v=${next(2 ** 32)},i=3`, "x"), image(`a=p,i=${next(4)},c=${next(2 ** 32)},r=${next(2 ** 32)},X=${next(2 ** 32)},w=${next(2 ** 32)},x=${next(2 ** 32)},H=${next(2 ** 32) - 2 ** 31},P=1`), image("a=T,f=32,s=1,v=1,o=z,i=4", PNG)];
+        const bytes = Buffer.from(parts[next(parts.length)]!);
+        for (let hits = next(4); hits > 0; hits--) bytes[next(bytes.length)] = next(3) === 0 ? next(256) : alphabet.charCodeAt(next(alphabet.length));
+        terminal.vtWrite(bytes);
+        if (next(9) === 0) terminal.resize(1 + next(30), 1 + next(9), next(3) === 0 ? next(2 ** 32) : next(20), next(20));
+        const { imagePlacements } = state.update(terminal);
+        terminal.kittyGraphics.tickAnimation(step * 30);
+        for (const { imageId } of [...imagePlacements, ...terminal.kittyGraphics.placements()]) seen += terminal.kittyGraphics.image(imageId)?.rgba()?.length ?? 0;
+        terminal.kittyGraphics.placements().forEach(({ rect }) => rect?.text());
+      }
+      if (round % 4 === 0) loadAndUse(terminal.encodeSnapshot(), round % 8 === 0);
+      state.close();
+      terminal.close();
+    }
+    return seen > 1000 ? "fine" : `only ${seen} bytes seen`;
+  },
+  "bombs": () => {
+    const terminal = openForImages(), zeros = deflateSync(new Uint8Array(200_000_000));
+    sys.setPngDecoder(sys.decodePng);
+    Bun.gc(true);
+    const before = megabytes(), send = (keys: string, data: Uint8Array): void => {
+      const text = Buffer.from(data).toString("base64");
+      for (let at = 0; at < text.length; at += 4096) terminal.vtWrite(`\x1b_G${at === 0 ? `${keys},` : ""}m=${at + 4096 < text.length ? 1 : 0};${text.slice(at, at + 4096)}\x1b\\`);
+    };
+    for (let i = 0; i < 5; i++) {
+      send("a=T,f=32,s=1,v=1,i=1,o=z", zeros);
+      send("a=T,f=100,i=1,o=z", zeros);
+      send("a=T,f=32,s=10000,v=10000,i=1", new Uint8Array(100));
+    }
+    const small = new Uint8Array(400 * 400 * 4);
+    for (let id = 1; id < 300; id++) send(`a=T,f=32,s=400,v=400,i=${id}`, small);
+    const kept = Array.from({ length: 300 }, (_, id) => terminal.kittyGraphics.image(id)).filter((one) => one !== null);
+    Bun.gc(true);
+    forgetFreedBlocks();
+    return `${kept.length} kept, ${megabytes() - before < 120 ? "little memory" : `${megabytes() - before} MB`}`;
+  },
+  "messages on stderr": () => {
+    const terminal = openForImages(), wrong = image("a=T,f=100,i=1", PNG.subarray(0, 40));
+    sys.setPngDecoder(sys.decodePng);
+    sys.setLogger("stderr");
+    terminal.vtWrite(wrong);
+    sys.setLogger(null);
+    terminal.vtWrite(wrong);
+    return "done";
+  },
+  "a logger that throws": async () => {
+    const errors: string[] = [], texts: string[] = [];
+    process.on("uncaughtException", (error) => { errors.push(error.message); });
+    sys.setLogger((_, __, text) => { texts.push(text); throw new Error("mine"); });
+    open().vtWrite(image("a=T,f=32,s=5,v=5,i=1", "x"));
+    await Bun.sleep(5);
+    return `${errors.join()} after ${texts.length}`;
+  },
+  "5000 terminals with images": () => memory(5000, (i) => {
+    sys.setPngDecoder(sys.decodePng);
+    sys.setLogger(i % 2 === 0 ? () => {} : null);
+    using terminal = openForImages(), state = new RenderState();
+    terminal.vtWrite(PLAYING + image("a=T,f=100,i=2", PNG) + image("a=T,f=24,s=60,v=60,i=3", new Uint8Array(10_800)) + image("a=T,f=100,i=4", PNG.subarray(0, 50)));
+    const { imagePlacements } = state.update(terminal), { kittyGraphics } = terminal, bytes = imagePlacements.map(({ imageId }) => kittyGraphics.image(imageId)!.rgba()!.length);
+    kittyGraphics.tickAnimation(i);
+    if (bytes.join() !== "4,16,14400" || kittyGraphics.tickAnimation(i + 50) === null || kittyGraphics.image(1)!.data()![0] !== 101 || kittyGraphics.placements(["belowText"]).length !== 1) throw new Error(`wrong result ${bytes.join()}`);
+    using loaded = new snapshot.Decoder(terminal.encodeSnapshot()).decode();
+    if (loaded.kittyGraphics.image(3)!.data()!.length !== 10_800) throw new Error("wrong result");
+  }),
+  // This file again, as a worker. What it sends back comes before what this thread does after it.
+  "workers": async () => {
+    const seen: string[] = [], pictures = (): number => {
+      const terminal = openForImages();
+      terminal.vtWrite(image("a=T,f=100,i=1", PNG));
+      return terminal.kittyGraphics.image(1)?.data()!.length ?? 0;
+    };
+    sys.setPngDecoder(sys.decodePng);
+    sys.setLogger((_, scope) => { seen.push(scope); });
+    for (const own of ["without", "with"]) {
+      const worker = new Worker(import.meta.url, { argv: [library, helper, `worker ${own} a decoder`] });
+      const answer = await new Promise((resolve) => { worker.onmessage = ({ data }) => resolve(data); worker.onerror = ({ message }) => resolve(message); });
+      seen.push(`${own}: ${answer} there, ${pictures()} here`);
+      await worker.terminate();
+    }
+    seen.push(`${pictures()} after both ended`);
+    return seen.join("; ");
+  },
+  "worker without a decoder": () => fromWorker(false),
+  "worker with a decoder": () => fromWorker(true),
+  "forgotten images": async () => {
+    const freed = countCalls("ghostty_terminal_free"), states = countCalls("ghostty_render_state_free");
+    const result = await memory(3000, () => {
+      const terminal = openForImages();
+      terminal.vtWrite(PLAYING);
+      if (new RenderState().update(terminal).imagePlacements.length !== 1 || terminal.kittyGraphics.image(1)!.data()!.length !== 4 || terminal.kittyGraphics.placements()[0]!.rect === null) throw new Error("wrong result");
+    });
+    return JSON.stringify({ ...JSON.parse(result), freed: freed(), states: states() });
+  },
+};
+
 loadLibrary(library, helper);
-console.log(await (cases[name] ?? longCases[name])!());
+const result = await (cases[name] ?? longCases[name] ?? imageCases[name])!();
+if (Bun.isMainThread) console.log(result);

@@ -1,7 +1,8 @@
 // Times reading and exporting a full 120x40 screen. Run it both ways:
 //   bun test/bench.ts
 //   bun compile --outfile=build/bench test/bench.ts && build/bench
-import { Boundary, color, Formatter, key, mouse, osc, RenderState, Search, sgr, Terminal, unicode, type Snapshot } from "../src/index.ts";
+import { Boundary, color, Formatter, key, mouse, osc, RenderState, Search, sgr, sys, Terminal, unicode, type Snapshot } from "../src/index.ts";
+import { writePng } from "./png-writer.ts";
 
 const COLS = 120, ROWS = 40;
 let sink = 0;
@@ -120,6 +121,31 @@ results["update(), every cell a family emoji"] = full(emoji);
   results["onProgressReport"] = each(200, () => told.vtWrite(progress));
   results["onProgramStatus"] = each(200, () => told.vtWrite(status));
   results["onXtversion and its answer"] = each(200, () => told.vtWrite(version));
+}
+{
+  using shown = new Terminal(COLS, ROWS);
+  shown.resize(COLS, ROWS, 8, 16);
+  using drawn = new RenderState();
+  shown.vtWrite(ordinary);
+  const send = (keys: string, data: Uint8Array): void => {
+    const text = Buffer.from(data).toString("base64");
+    for (let from = 0; from < text.length; from += 4096) shown.vtWrite(`\x1b_G${from === 0 ? `${keys},` : ""}m=${from + 4096 < text.length ? 1 : 0};${text.slice(from, from + 4096)}\x1b\\`);
+  };
+  const [width, height] = [1920, 1080], noise = (n: number): number => (n * 2654435761) >>> 24;
+  shown.kittyImageStorageLimit = 64_000_000;
+  send(`a=t,f=32,s=${width},v=${height},i=1`, new Uint8Array(width * height * 4).map((_, n) => noise(n)));
+  send(`a=t,f=24,s=${width},v=${height},i=2`, new Uint8Array(width * height * 3).map((_, n) => noise(n)));
+  const [rgba, rgb] = [shown.kittyGraphics.image(1)!, shown.kittyGraphics.image(2)!];
+  results["image.data(), 1920x1080 RGBA"] = median(() => { sink += rgba.data()!.length; });
+  results["image.rgba(), 1920x1080 RGB"] = median(() => { sink += rgb.rgba()!.length; });
+  // Smooth, with some noise, as a photo is. Plainer pictures take half as long.
+  const png = writePng({ width, height, depth: 8, color: 6, sample: (x, y, channel) => (channel === 3 ? 255 : Math.floor(128 + 90 * Math.sin(x / 90 + channel) * Math.cos(y / 70)) + (noise(y * width + x + channel) & 7)) });
+  results["decodePng(), a photo of 1920x1080"] = median(() => { sink += sys.decodePng(png).data.length; });
+  results["kittyGraphics.image(id)"] = each(200, () => { sink += shown.kittyGraphics.image(1)!.id; });
+  for (let n = 0; n < 100; n++) shown.vtWrite(`\x1b[${(n % 30) + 1};${n + 1}H\x1b_Ga=p,i=1,p=${n + 1},c=2,r=2,C=1\x1b\\`);
+  results["update(), nothing changed, 100 images"] = median(() => { sink += drawn.update(shown).imagePlacements.length; });
+  results["update(), an image added, 100 images"] = median(() => { sink += drawn.update(shown).imagePlacements.length; }, () => { shown.vtWrite("\x1b[1;1H\x1b_Ga=p,i=1,p=1,c=2,r=2,C=1\x1b\\"); });
+  results["kittyGraphics.placements(), 100 images"] = median(() => { sink += shown.kittyGraphics.placements().length; });
 }
 const chunk = new TextEncoder().encode("\x1b[1;32mok\x1b[0m \x1b[38;5;208mpath/to/file\x1b[0m:\x1b[2m12\x1b[22m message text\r\n".repeat(800)).slice(0, 65536);
 const perWrite = median(() => terminal.vtWrite(chunk)), perWriteUntil = median(() => { terminal.vtWriteUntil(chunk, Boundary.OSC_START); });

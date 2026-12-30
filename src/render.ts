@@ -3,6 +3,7 @@ import { Cell, copyCells, PER_CELL, sameCells, style, type CellsCopy, type CellS
 import { CURSOR_STYLES, type CursorStyle } from "./cursor.ts";
 import { check, checkInteger, GhosttyError } from "./error.ts";
 import * as c from "./generated.ts";
+import { ImageReader, type ImagePlacement } from "./images.ts";
 import { native, slot, takeHandle, type Library } from "./library.ts";
 import { Mode } from "./mode.ts";
 import { readText } from "./text.ts";
@@ -126,16 +127,26 @@ export class Snapshot {
   readonly colors: Colors;
   /** How many of `rows` are above and below the screen. Never more than `overscan` of the `RenderState`, and fewer where there are none, such as below the newest line. */
   readonly overscan: Overscan;
+  /**
+   * The images on screen, and in the rows of `overscan`, in the order to draw them. The same array as before for as long as nothing about them changes.
+   *
+   * Empty until the terminal knows how large a cell is: give `resize` its size in pixels.
+   */
+  readonly imagePlacements: readonly ImagePlacement[];
+  /** Another one whenever `imagePlacements` is, and never the same for two terminals. `dirty` does not count images, so compare this yourself. */
+  readonly imagePlacementsGeneration: bigint;
   #dirty: readonly Row[];
   #full: boolean;
   readonly #clean: (snapshot: Snapshot) => void;
 
-  constructor(rows: readonly Row[], cursor: Cursor, colors: Colors, overscan: Overscan, dirty: readonly Row[], full: boolean, clean: (snapshot: Snapshot) => void) {
+  constructor(rows: readonly Row[], cursor: Cursor, colors: Colors, overscan: Overscan, images: ImageReader, dirty: readonly Row[], full: boolean, clean: (snapshot: Snapshot) => void) {
     this.rows = rows;
     this.cols = rows[0]!.data.length / PER_CELL;
     this.cursor = cursor;
     this.colors = colors;
     this.overscan = overscan;
+    this.imagePlacements = images.placements;
+    this.imagePlacementsGeneration = images.generation;
     this.#dirty = dirty;
     this.#full = full;
     this.#clean = clean;
@@ -143,7 +154,7 @@ export class Snapshot {
 
   /**
    * `"full"` can come with no `dirtyRows()`: when only a default color changed, the rows are the same but must be drawn again.
-   * The cursor does not count, so compare `cursor` yourself.
+   * The cursor and the images do not count, so compare `cursor` and `imagePlacementsGeneration` yourself.
    */
   get dirty(): Dirty {
     return this.#full ? "full" : this.#dirty.length > 0 ? "partial" : "clean";
@@ -224,6 +235,8 @@ export class RenderState {
   /** What was asked for, and what the last update found. */
   #overscan: Overscan = NO_OVERSCAN;
   #captured: Overscan = NO_OVERSCAN;
+  /** What the native state was last updated with. */
+  #applied: Overscan = NO_OVERSCAN;
   /** Everything changed since the last `clean()`, so more than the rows may need drawing. */
   #full = false;
   #palette: readonly Rgb[] = [];
@@ -232,6 +245,7 @@ export class RenderState {
   /** False until a copy finishes, so that one cut short by an error is done again in full. */
   #copied = false;
   #latest: Snapshot | null = null;
+  readonly #images = new ImageReader();
 
   constructor() {
     const { symbols } = native();
@@ -276,8 +290,12 @@ export class RenderState {
     const handle = terminalHandle(terminal);
     try {
       // The library marks a change as seen by whoever reads it first. So after another reader, start afresh.
-      if (!claimReader(terminal, this.#reader)) this.#renew(handles);
+      const isLastReader = claimReader(terminal, this.#reader), asked = this.#overscan, applied = this.#applied;
+      // The library misses that its rows move when `above` changes and the sum does not. Images then come out in the wrong rows.
+      const moves = asked.above !== applied.above && asked.above + asked.below === applied.above + applied.below;
+      if (!isLastReader || moves) this.#renew(handles);
       check(symbols.ghostty_render_state_update(handles.state, handle), "update");
+      this.#applied = asked;
     } catch (error) {
       claimReader(terminal, {}); // Changes may have been missed, so the next update starts afresh too.
       throw error;
@@ -289,9 +307,10 @@ export class RenderState {
     if (all) this.#captured = this.#overscan === NO_OVERSCAN ? NO_OVERSCAN : readOverscan(state);
     this.#readColors(state, handle, all);
     if (all || dirty !== c.RenderStateDirty.FALSE) this.#copy(state, handle, all, this.#spaceOf(terminal, handle));
+    this.#images.read(state);
     const changed: Row[] = [];
     if (this.#dirty.size !== 0) this.#rows.forEach((row, i) => { if (this.#dirty.has(i)) changed.push(row); });
-    const snapshot = new Snapshot(this.#rows, readCursor(state), this.#colors!, this.#captured, changed, this.#full, this.#clean);
+    const snapshot = new Snapshot(this.#rows, readCursor(state), this.#colors!, this.#captured, this.#images, changed, this.#full, this.#clean);
     this.#latest = snapshot;
     return snapshot;
   }
@@ -326,6 +345,7 @@ export class RenderState {
   #renew(handles: Handles): void {
     const { symbols } = native();
     this.#copied = false;
+    this.#images.renew();
     check(symbols.ghostty_render_state_new(null, slot), "update");
     symbols.ghostty_render_state_free(handles.state);
     handles.state = takeHandle();
