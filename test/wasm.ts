@@ -216,7 +216,7 @@ export class WasmTerminal {
       ok(fn("terminal_set")(this.#terminal, c.TerminalOption[option], callback(count, run)));
     set("WRITE_PTY", 4, (_terminal, _userdata, at, length) => { answers.push(decode(at!, length!)); });
     set("CLIPBOARD_READ", 3, (_terminal, _userdata, at) => {
-      requests.push({ ...about("ClipboardRead", at!), mimes: list("String", "ClipboardRead", at!, "mimes", string), list: flag(at! + offset("ClipboardRead", "list")) });
+      requests.push({ ...about("ClipboardRead", at!), mimes: list("String", "ClipboardRead", at!, "mimes", string), list: flag(at! + offset("ClipboardRead", "list")), granted: flag(at! + offset("ClipboardRead", "granted")) });
       answer("ClipboardRead", at!, (to) => {
         const { contents, available = [] } = reply!, content = types["GhosttyClipboardContent"]!.size, string = types["GhosttyString"]!.size;
         const first = allocate(contents.length * content + 1), names = allocate(available.length * string + 1);

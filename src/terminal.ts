@@ -1,20 +1,27 @@
-import { JSCallback, ptr, toArrayBuffer, type Pointer } from "bun:ffi";
-import type { Rgb } from "./cell.ts";
+import { JSCallback, toArrayBuffer, type Pointer } from "bun:ffi";
+import { styleNow, type Rgb, type Style } from "./cell.ts";
 import { LateAnswer, readClipboardRead, readClipboardWrite, replyToRead, replyToWrite, type ClipboardRead, type ClipboardReadReply, type ClipboardWrite } from "./clipboard.ts";
 import { check, checkFlag, checkInteger, GhosttyError } from "./error.ts";
 import { CURSOR_STYLES, type CursorStyle } from "./cursor.ts";
 import { encodeSnapshot } from "./decoder.ts";
 import { writeDeviceAttributes, type DeviceAttributes } from "./device.ts";
+import * as effects from "./effects.ts";
+import type { ProgramStatus, ProgressReport, ResizeWindow, SemanticPromptEvent, UnknownSequence } from "./effects.ts";
 import { Extras, formatScreen } from "./formatter.ts";
 import * as c from "./generated.ts";
 import { GridRef, locate, pointFromGridRef, readPoint, TrackedGridRef, type Coordinate, type GridCell, type Point } from "./grid.ts";
 import { native, slot, takeHandle } from "./library.ts";
+import * as memory from "./memory.ts";
+import type { CompressionMode, CompressionResult, MemoryUsage } from "./memory.ts";
 import { Mode } from "./mode.ts";
 import { SHAPES, type Shape } from "./mouse.ts";
+import { packPaste, type PackedPaste, type PasteContents, type PasteOptions } from "./pasting.ts";
+import { packSize } from "./report.ts";
 import * as selecting from "./selection.ts";
 import type { Selection, SelectLineOptions, SelectWordOptions } from "./selection.ts";
-import { copyBytes, encode, readStringAt } from "./text.ts";
+import { copyBytes, encode, readBytes, readStringAt } from "./text.ts";
 import * as values from "./values.ts";
+import { checkBoundaries, writeUntil, type WriteStop } from "./write-until.ts";
 
 /** One call into the library that may run callbacks. Calls nest when a callback feeds another terminal. */
 interface Call {
@@ -25,6 +32,10 @@ interface Call {
   errors: unknown[] | null;
   /** A question that was just left for later. The next thing the library writes is its refusal. */
   late: LateAnswer | null;
+  /** The latest answer that the library reads after its callback returned. */
+  answer: Uint8Array | null;
+  /** Gives the data for a paste. */
+  paste: PackedPaste["read"] | null;
 }
 
 let current: Call | null = null;
@@ -71,11 +82,6 @@ export interface DesktopNotification {
   readonly body: string;
 }
 
-export interface PasteOptions {
-  /** Pastes even what could run a command. `false` if left out. */
-  readonly allowUnsafe?: boolean;
-}
-
 interface Callbacks {
   bell: ((terminal: Terminal) => void) | null;
   ptyWrite: ((terminal: Terminal, data: Uint8Array) => void) | null;
@@ -89,10 +95,18 @@ interface Callbacks {
   desktopNotification: ((terminal: Terminal, notification: DesktopNotification) => void) | null;
   clipboardWrite: ((terminal: Terminal, write: ClipboardWrite) => boolean | Promise<boolean>) | null;
   clipboardRead: ((terminal: Terminal, read: ClipboardRead) => ClipboardReadReply | null | Promise<ClipboardReadReply | null>) | null;
+  progressReport: ((terminal: Terminal, report: ProgressReport) => void) | null;
+  programStatus: ((terminal: Terminal, status: ProgramStatus) => void) | null;
+  semanticPrompt: ((terminal: Terminal, event: SemanticPromptEvent) => void) | null;
+  resizeWindow: ((terminal: Terminal, request: ResizeWindow) => void) | null;
+  unknownSequence: ((terminal: Terminal, sequence: UnknownSequence) => void) | null;
+  enquiry: ((terminal: Terminal) => string | Uint8Array | null) | null;
+  xtversion: ((terminal: Terminal) => string | null) | null;
 }
 const NO_CALLBACKS: Readonly<Callbacks> = {
   bell: null, ptyWrite: null, titleChanged: null, size: null, pwdChanged: null, colorScheme: null, deviceAttributes: null, renderHold: null, reset: null,
-  desktopNotification: null, clipboardWrite: null, clipboardRead: null,
+  desktopNotification: null, clipboardWrite: null, clipboardRead: null, progressReport: null, programStatus: null, semanticPrompt: null, resizeWindow: null,
+  unknownSequence: null, enquiry: null, xtversion: null,
 };
 
 /** Runs one of the user's callbacks. An error waits for the call into the library to return, because it cannot pass through. */
@@ -125,6 +139,15 @@ function answerQuestion<T extends ClipboardReadReply | boolean | null>(terminal:
     }
   };
   Promise.resolve(answer).then(finish, () => finish(null));
+}
+
+/** A native callback that gives one of the user's what `read` makes of the struct from the library. */
+function tell<K extends "progressReport" | "programStatus" | "semanticPrompt" | "resizeWindow" | "unknownSequence">(
+  name: K, read: (from: Pointer) => Parameters<NonNullable<Callbacks[K]>>[1] | null, type: typeof c.CALLBACKS.TerminalProgressReportFn): JSCallback {
+  return new JSCallback((_terminal: Pointer, _userdata: Pointer, from: Pointer) => answer(undefined, (terminal, callbacks) => {
+    const told = read(from), callback = callbacks[name] as ((terminal: Terminal, told: unknown) => void) | null;
+    if (told !== null) callback?.(terminal, told);
+  }), type);
 }
 
 // The library only calls back during a call we made, so one native callback serves every terminal and `current` says
@@ -164,27 +187,53 @@ const makeNative: Readonly<Record<keyof Callbacks, () => JSCallback>> = {
       const read = readClipboardRead(request);
       answerQuestion(terminal, new LateAnswer(read), () => clipboardRead?.(terminal, read) ?? null, (reply) => replyToRead(request, reply));
     }), c.CALLBACKS.TerminalClipboardReadFn),
+  progressReport: () => tell("progressReport", effects.readProgressReport, c.CALLBACKS.TerminalProgressReportFn),
+  programStatus: () => tell("programStatus", effects.readProgramStatus, c.CALLBACKS.TerminalProgramStatusFn),
+  semanticPrompt: () => tell("semanticPrompt", effects.readSemanticPrompt, c.CALLBACKS.TerminalSemanticPromptFn),
+  resizeWindow: () => tell("resizeWindow", effects.readResizeWindow, c.CALLBACKS.TerminalResizeWindowFn),
+  unknownSequence: () => tell("unknownSequence", effects.readUnknownSequence, c.CALLBACKS.TerminalUnknownSequenceFn),
+  // These two return a struct by value, which Bun cannot make. So `native/helper.c` has what the library calls, and calls these.
+  enquiry: () => new JSCallback((_terminal: Pointer, out: Pointer) =>
+    answer(undefined, (terminal, { enquiry }) => { current!.answer = effects.writeString(out, effects.enquiryAnswer(enquiry?.(terminal) ?? null)); }), { args: ["ptr", "ptr"], returns: "void" }),
+  xtversion: () => new JSCallback((_terminal: Pointer, out: Pointer) =>
+    answer(undefined, (terminal, { xtversion }) => { current!.answer = effects.writeString(out, effects.xtversionAnswer(xtversion?.(terminal) ?? null)); }), { args: ["ptr", "ptr"], returns: "void" }),
 };
 const OPTIONS = {
   bell: "BELL", ptyWrite: "WRITE_PTY", titleChanged: "TITLE_CHANGED", size: "SIZE", pwdChanged: "PWD_CHANGED",
   colorScheme: "COLOR_SCHEME", deviceAttributes: "DEVICE_ATTRIBUTES", renderHold: "RENDER_HOLD", reset: "RESET",
   desktopNotification: "DESKTOP_NOTIFICATION", clipboardWrite: "CLIPBOARD_WRITE", clipboardRead: "CLIPBOARD_READ",
+  progressReport: "PROGRESS_REPORT", programStatus: "PROGRAM_STATUS", semanticPrompt: "SEMANTIC_PROMPT", resizeWindow: "RESIZE_WINDOW",
+  unknownSequence: "UNKNOWN_SEQUENCE", enquiry: "ENQUIRY", xtversion: "XTVERSION",
 } as const;
 const natives: Partial<Record<keyof Callbacks, JSCallback>> = {};
+/** The callbacks for an enquiry and for the version, by address, where the helper finds them: every terminal with one of the two has this as its userdata. */
+const questions = new BigUint64Array(new ArrayBuffer(16));
+
+/** The native callback for this one, made on its first use. */
+function nativeCallback(name: keyof Callbacks, terminal: Pointer): Pointer {
+  const { ptr } = natives[name] ??= makeNative[name]();
+  if (name !== "enquiry" && name !== "xtversion") return ptr!;
+  questions[name === "enquiry" ? 0 : 1] = BigInt(ptr!);
+  values.set(terminal, "USERDATA", questions);
+  return name === "enquiry" ? native().onEnquiry : native().onXtversion;
+}
+
+/** Reads the data for a paste. The helper calls it. */
+let pasteReader: JSCallback | undefined;
+const makePasteReader = (): JSCallback => new JSCallback((mime: Pointer, out: Pointer) => answer(false, () => {
+  const kind = readStringAt(new DataView(toArrayBuffer(mime, 0, c.String.SIZE)), 0);
+  current!.answer = effects.writeString(out, current!.paste!(kind));
+  return true;
+}), { args: ["ptr", "ptr"], returns: "bool" });
+
+function checkTitle(title: string): void {
+  if (/[\x00-\x1f\x7f-\x9f]/.test(title)) throw new GhosttyError("InvalidValue", "with titleReport, title must not have control characters in it");
+}
 
 function writeSize(out: Pointer, size: SizeReportSize | null): boolean {
   if (size === null) return false;
-  if (typeof size !== "object") throw new GhosttyError("InvalidValue", "onSize must return a size or null");
-  const { rows, columns, cellWidth, cellHeight } = size, at = c.SizeReportSize;
-  checkInteger(rows, 0, 0xffff, "rows");
-  checkInteger(columns, 0, 0xffff, "columns");
-  checkInteger(cellWidth, 0, 0xffffffff, "cellWidth");
-  checkInteger(cellHeight, 0, 0xffffffff, "cellHeight");
-  const view = new DataView(toArrayBuffer(out, 0, at.SIZE));
-  view.setUint16(at.rows, rows, true);
-  view.setUint16(at.columns, columns, true);
-  view.setUint32(at.cell_width, cellWidth, true);
-  view.setUint32(at.cell_height, cellHeight, true);
+  const packed = packSize(size, "onSize must return a size or null");
+  new Uint8Array(toArrayBuffer(out, 0, packed.length)).set(packed);
   return true;
 }
 
@@ -265,6 +314,12 @@ export class Terminal {
   #cursorStyle: Exclude<CursorStyle, "blockHollow"> | null = null;
   #cursorBlink: boolean | null = null;
   #resizePullScrollback = true;
+  #titleReport = false;
+  #terminfoName = "";
+  #unknownMaxBytes = 0;
+  #apcMaxBytes: number | null = null;
+  #xtChecksumReport = false;
+  #xtChecksumExtension = 0;
   #asker = {};
 
   static {
@@ -331,6 +386,47 @@ export class Terminal {
       this.#leave(call);
     }
     rethrow(call);
+  }
+
+  /**
+   * The same, but it stops after the first byte that reaches one of the `boundaries`, which are bits of `Boundary`. It
+   * returns where that is, or `null` if all of `data` was written without one. Go on with `data.subarray(stop.consumed)`.
+   *
+   * With this you can send something of your own between two sequences, or find where each image or title begins and ends.
+   * It takes bytes only, because they are what `consumed` counts. Do not change `data` in a callback. If a callback throws,
+   * so does this, once it has stopped, and then you do not learn where. So catch what you want to go on after.
+   */
+  vtWriteUntil(data: Uint8Array, boundaries: number): WriteStop | null {
+    if (!(data instanceof Uint8Array)) throw new GhosttyError("InvalidValue", "vtWriteUntil takes a Uint8Array");
+    checkBoundaries(boundaries);
+    const length = checkInteger(data.length, 0, Number.MAX_SAFE_INTEGER, "length");
+    const input = current === null ? shared : new Uint8Array(new ArrayBuffer(Math.min(length, shared.length) + 1));
+    const handle = this.#changeable();
+    const call = this.#enter(input);
+    let stop;
+    try {
+      stop = writeUntil(handle, data, length, boundaries, input);
+    } finally {
+      this.#leave(call);
+    }
+    rethrow(call);
+    return stop;
+  }
+
+  /**
+   * The character or escape sequence that the output so far ends in the middle of, for another terminal to go on with.
+   * Empty while `isVtGround` is true. It throws a `GhosttyError` with the code `"MidSequence"` if it was not kept: see
+   * `continuationMaxBytes`.
+   */
+  continuation(): Uint8Array<ArrayBuffer> {
+    const handle = exclusiveHandle(this);
+    if (values.getFlag(handle, "VT_GROUND")) return new Uint8Array(0);
+    return readBytes((into) => {
+      const result = native().symbols.ghostty_terminal_continuation_buf(handle, into, into.length, slot);
+      if (result === c.Result.INVALID_VALUE) throw new GhosttyError("MidSequence", "continuation: this part of the output was not kept. Set continuationMaxBytes, large enough, before the output");
+      if (result !== c.Result.OUT_OF_SPACE) check(result, "continuation");
+      return Number(slot[0]);
+    });
   }
 
   /** Changes the size. Text on the main screen is wrapped again. The pixel sizes are what a program sees when it asks. */
@@ -442,6 +538,33 @@ export class Terminal {
    */
   onClipboardRead(callback: ((terminal: Terminal, read: ClipboardRead) => ClipboardReadReply | null | Promise<ClipboardReadReply | null>) | null): void { this.#on("clipboardRead", callback); }
 
+  /** Sets what happens when a program says how far it is (OSC 9;4). A program can end without taking its bar away, so do that when it ends. */
+  onProgressReport(callback: ((terminal: Terminal, report: ProgressReport) => void) | null): void { this.#on("progressReport", callback); }
+
+  /** Sets what happens when a program says what it is doing, or that it waits for the person (OSC 7501). */
+  onProgramStatus(callback: ((terminal: Terminal, status: ProgramStatus) => void) | null): void { this.#on("programStatus", callback); }
+
+  /** Sets what happens at each step of a command, in a shell that marks them (OSC 133): where the prompt, the input, and the output begin, and how it ended. */
+  onSemanticPrompt(callback: ((terminal: Terminal, event: SemanticPromptEvent) => void) | null): void { this.#on("semanticPrompt", callback); }
+
+  /**
+   * Sets what happens when a program asks for a window of another size. The terminal keeps its own until you call `resize`,
+   * and not in here. Any program can ask, so it is best left to the person whether to allow it.
+   */
+  onResizeWindow(callback: ((terminal: Terminal, request: ResizeWindow) => void) | null): void { this.#on("resizeWindow", callback); }
+
+  /** Sets what happens with an APC or OSC sequence that the library does not know. **Set `unknownMaxBytes` too. While it is 0, there are no calls.** */
+  onUnknownSequence(callback: ((terminal: Terminal, sequence: UnknownSequence) => void) | null): void { this.#on("unknownSequence", callback); }
+
+  /** Sets the answer to an enquiry, the control character ENQ. At most 255 bytes, and `null` for none, as happens without this. */
+  onEnquiry(callback: ((terminal: Terminal) => string | Uint8Array | null) | null): void { this.#on("enquiry", callback); }
+
+  /**
+   * Sets the answer to a program that asks for the name and version of this terminal (XTVERSION), such as `"myterm 1.0"`. At
+   * most 281 bytes. `null` or an empty one is `"libghostty"`, as happens without this. Some programs choose what they do by it.
+   */
+  onXtversion(callback: ((terminal: Terminal) => string | null) | null): void { this.#on("xtversion", callback); }
+
   /**
    * Types text into the program as a paste, in the form it asked for. The bytes go out through `onPtyWrite`, so set that first.
    *
@@ -449,24 +572,21 @@ export class Terminal {
    * a line end, unless the program turned on `Mode.BRACKETED_PASTE`, and always the end marker of such a paste. Ask the
    * person, and then use `allowUnsafe`. Control characters are sent as spaces either way.
    *
+   * To paste from a clipboard that can also hold images and more, give `{ mimes, read }`. Then a program that turned on
+   * `Mode.PASTE_EVENTS` hears which kinds there are, if `onClipboardRead` is set. It asks there for what it wants, with
+   * `granted`. Any other program gets the text.
+   *
    * Returns whether there was anything to paste.
    */
-  paste(data: string | Uint8Array, { allowUnsafe = false }: PasteOptions = {}): boolean {
-    checkFlag(allowUnsafe, "allowUnsafe");
-    const bytes = typeof data === "string" ? encode(data) : data;
-    if (!(bytes instanceof Uint8Array)) throw new GhosttyError("InvalidValue", "paste takes a string or a Uint8Array");
-    const copy = new Uint8Array(bytes), { ptr: at, len, SIZE } = c.String; // By its real length, whatever its `length` says.
-    // A GhosttyString and then its text, in memory that never moves. A callback may paste elsewhere, so it is not shared.
-    const input = new Uint8Array(new ArrayBuffer(Math.ceil((SIZE + copy.length + 1) / 8) * 8)), string = new BigUint64Array(input.buffer, 0, SIZE / 8);
-    input.set(copy, SIZE);
-    string[at / 8] = BigInt(ptr(input, SIZE));
-    string[len / 8] = BigInt(copy.length);
+  paste(data: string | Uint8Array | PasteContents, options: PasteOptions = {}): boolean {
+    const packed = packPaste(data, options, (pasteReader ??= makePasteReader()).ptr!);
     const handle = this.#changeable();
     if (this.#callbacks.ptyWrite === null) throw new GhosttyError("InvalidValue", "paste sends its bytes through onPtyWrite, which is not set");
-    const pasted = new Uint32Array(new ArrayBuffer(4)), call = this.#enter(input);
+    const pasted = new Uint32Array(new ArrayBuffer(4)), call = this.#enter(packed.memory);
+    call.paste = packed.read;
     let result;
     try {
-      result = native().paste(handle, string, allowUnsafe, pasted);
+      result = native().symbols.ghostty_terminal_paste(handle, packed.memory, pasted);
     } finally {
       this.#leave(call);
     }
@@ -579,8 +699,9 @@ export class Terminal {
    * Saves the whole terminal as bytes: both screens, the history, modes, colors, limits, title, and even a sequence that the
    * output so far ends in the middle of. A `snapshot.Decoder` loads them, in this library or any other build of the same version.
    *
-   * They leave out the callbacks, how far it is scrolled, what is selected, `continuationMaxBytes`, `clipboardWriteMaxBytes`, and
-   * `resizePullScrollback`. Set those again. `defaultCursorStyle` and `defaultCursorBlink` do come along, but both say `null`
+   * They leave out the callbacks, how far it is scrolled, what is selected, `continuationMaxBytes`, `clipboardWriteMaxBytes`,
+   * `resizePullScrollback`, `titleReport`, `terminfoName`, `unknownMaxBytes`, `apcMaxBytes`, `xtChecksumReport`, and
+   * `xtChecksumExtension`. Set those again. `defaultCursorStyle` and `defaultCursorBlink` do come along, but both say `null`
    * in the loaded terminal, because the library does not give them back.
    *
    * It throws a `GhosttyError` with the code `"MidSequence"` if that is not possible right now, because the output so far
@@ -646,21 +767,40 @@ export class Terminal {
   get isCursorPendingWrap(): boolean { return values.getFlag(this.#open(), "CURSOR_PENDING_WRAP"); }
   /** The cursor is at a shell's prompt or in the command being typed, in a shell that marks them (OSC 133). */
   get isCursorAtPrompt(): boolean { return values.getFlag(this.#open(), "CURSOR_AT_PROMPT"); }
+  /** How the program's next character will look: its colors, and whether it is bold and so on. For the cursor's own shape, use `cursor` of a snapshot. */
+  get cursorSgrStyle(): Style {
+    const handle = this.#open();
+    return styleNow(native().layout, (style) => values.read(handle, "CURSOR_SGR_STYLE", style));
+  }
   /** Full-screen programs use the `alternate` one, which has no history. */
   get activeScreen(): "primary" | "alternate" {
     return values.getU32(this.#open(), "ACTIVE_SCREEN") === c.TerminalScreen.ALTERNATE ? "alternate" : "primary";
   }
   /** The program wants to hear about the mouse. */
   get isMouseTracking(): boolean { return values.getFlag(this.#open(), "MOUSE_TRACKING"); }
+  /**
+   * Whether the program wants the mouse even while Shift is held (XTSHIFTESCAPE). If not, or if it is `null` because the
+   * program did not say, let Shift select text although `isMouseTracking` is true.
+   */
+  get mouseShiftCapture(): boolean | null {
+    const handle = this.#open();
+    return values.hasValue(handle, "MOUSE_SHIFT_CAPTURE") ? values.getFlag(handle, "MOUSE_SHIFT_CAPTURE") : null;
+  }
   /** The pointer the program wants to see (OSC 22). `"text"` at first. */
   get mouseShape(): Shape { return SHAPES.name(values.getU32(this.#open(), "MOUSE_SHAPE"), "default"); }
   /** Bits of `key.KittyKeyFlags`. A `key.Encoder` takes them over by itself. */
   get kittyKeyboardFlags(): number { return values.getU8(this.#open(), "KITTY_KEYBOARD_FLAGS"); }
 
-  /** Empty if the program set none. Setting it here does not call `onTitleChanged`. */
+  /**
+   * Empty if the program set none. Setting it here does not call `onTitleChanged`.
+   *
+   * While `titleReport` is on, setting one with control characters in it throws. A program gets it as it is, so they could
+   * end the answer early and have the rest typed.
+   */
   get title(): string { return values.getString(this.#open(), "TITLE"); }
   set title(title: string) {
     const packed = values.packString(title, "title");
+    if (this.#titleReport) checkTitle(title);
     values.set(this.#changeable(), "TITLE", packed);
   }
   /**
@@ -750,6 +890,63 @@ export class Terminal {
     const packed = values.packLimit(limit, "clipboardWriteMaxBytes");
     values.set(this.#changeable(), "CLIPBOARD_WRITE_MAX_BYTES", packed);
   }
+  /**
+   * Whether a program that asks for `title` gets it, as if the person had typed it. `false` at first, because a program
+   * can set a title that is a command and so have it typed. Turning it on throws if `title` has control characters in it now.
+   */
+  get titleReport(): boolean { return this.#kept(this.#titleReport); }
+  set titleReport(on: boolean) {
+    if (on === true) checkTitle(this.title);
+    this.#titleReport = this.#setFlag("TITLE_REPORT", on, "titleReport");
+  }
+  /** The value of `TERM` that you start programs with, for one that asks (XTGETTCAP). Empty at first, and then it gets no answer. At most 128 bytes. */
+  get terminfoName(): string { return this.#kept(this.#terminfoName); }
+  set terminfoName(name: string) {
+    const packed = values.packString(name, "terminfoName");
+    values.set(this.#changeable(), "TERMINFO_NAME", packed);
+    this.#terminfoName = name;
+  }
+  /** How much of a sequence that the library does not know `onUnknownSequence` gets, in bytes. 0 at first, which means that it is not called. */
+  get unknownMaxBytes(): number { return this.#kept(this.#unknownMaxBytes); }
+  set unknownMaxBytes(limit: number) {
+    const packed = values.packLimit(checkInteger(limit, 0, Number.MAX_SAFE_INTEGER, "unknownMaxBytes"), "unknownMaxBytes");
+    values.set(this.#changeable(), "UNKNOWN_MAX_BYTES", packed);
+    this.#unknownMaxBytes = limit;
+  }
+  /** How much of one APC sequence the terminal takes in, in bytes, so that a program cannot fill the memory. `null`, the start value, is the library's own limit for each kind. */
+  get apcMaxBytes(): number | null { return this.#kept(this.#apcMaxBytes); }
+  set apcMaxBytes(limit: number | null) {
+    const packed = limit === null ? null : values.packLimit(limit, "apcMaxBytes");
+    values.set(this.#changeable(), "APC_MAX_BYTES", packed);
+    this.#apcMaxBytes = limit;
+  }
+  /** Whether a program gets a checksum of a part of the screen when it asks (DECRQCRA), as test programs do. `false` at first, because it can read everything on the screen that way, one cell at a time. */
+  get xtChecksumReport(): boolean { return this.#kept(this.#xtChecksumReport); }
+  set xtChecksumReport(on: boolean) { this.#xtChecksumReport = this.#setFlag("XT_CHECKSUM_REPORT", on, "xtChecksumReport"); }
+  /** How that checksum is made, as bits of `XtChecksumExtension`, now and after a reset. 0 at first, which is how a real terminal did it. A program can change it. */
+  get xtChecksumExtension(): number { return this.#kept(this.#xtChecksumExtension); }
+  set xtChecksumExtension(bits: number) {
+    const packed = values.packInt(checkInteger(bits, 0, 31, "xtChecksumExtension"));
+    values.set(this.#changeable(), "XT_CHECKSUM_EXTENSION", packed);
+    this.#xtChecksumExtension = bits;
+  }
+
+  /** How much memory this terminal takes. The library looks at every page of the history for it, so do not ask after every write. */
+  get memoryUsage(): MemoryUsage { return memory.memoryUsage(this.#open()); }
+  /** Changes whenever there may be something to compress again. Compare it only with an earlier one. */
+  get compressionActivity(): bigint { return memory.compressionActivity(this.#open()); }
+  /**
+   * Makes the history take less memory. What is in it stays the same, and it comes back by itself when something reads it.
+   *
+   * Wait until the terminal has been quiet for a while. Then call this with `"incremental"`, a step at a time, for as long
+   * as it returns `"pending"`. After `"complete"`, start again once `compressionActivity` has changed. `"full"` does it all in one call, which
+   * can take long. This counts as a change, so it makes references, selections, and the matches of a `Search` stale.
+   */
+  compress(mode: CompressionMode): CompressionResult {
+    const number = memory.compressionMode(mode);
+    return memory.compress(this.#changeable(), number);
+  }
+
   /** Some output was lost to an internal failure, such as running out of memory. It stays true. */
   get didVtProcessingError(): boolean { return values.getFlag(this.#open(), "VT_PROCESSING_ERROR"); }
 
@@ -825,8 +1022,20 @@ export class Terminal {
   #on<K extends keyof Callbacks>(name: K, callback: Callbacks[K]): void {
     const handle = this.#changeable();
     if (callback !== null && typeof callback !== "function") throw new GhosttyError("InvalidValue", "a callback is a function or null");
-    values.set(handle, OPTIONS[name], callback === null ? null : (natives[name] ??= makeNative[name]()).ptr!);
+    values.set(handle, OPTIONS[name], callback === null ? null : nativeCallback(name, handle));
     this.#callbacks[name] = callback;
+  }
+
+  /** A setting that the library does not give back. */
+  #kept<T>(value: T): T {
+    this.#open();
+    return value;
+  }
+
+  #setFlag(name: "TITLE_REPORT" | "XT_CHECKSUM_REPORT", on: boolean, property: string): boolean {
+    const packed = values.packInt(Number(checkFlag(on, property)));
+    values.set(this.#changeable(), name, packed);
+    return on;
   }
 
   #setColor(name: "COLOR_FOREGROUND" | "COLOR_BACKGROUND" | "COLOR_CURSOR", color: Rgb | null, property: string): void {
@@ -836,7 +1045,7 @@ export class Terminal {
 
   #enter(input: Uint8Array | null): Call {
     this.#inCall = true;
-    return (current = { terminal: this, input, outer: current, errors: null, late: null });
+    return (current = { terminal: this, input, outer: current, errors: null, late: null, answer: null, paste: null });
   }
 
   #leave(call: Call): void {

@@ -1,7 +1,7 @@
 // Every mistake runs in a process of its own, because the failure to look for is the process ending.
 // Usage: misuse.ts <library> <helper> <case>. Prints what the case came to.
 import { dlopen, ptr, type Pointer } from "bun:ffi";
-import { buildInfo, color, focus, Formatter, GhosttyError, key, loadLibrary, Mode, mouse, osc, paste, RenderState, Search, SelectionGesture, sgr, snapshot, Terminal, unicode, type GridRef, type Point, type Rgb, type ScrollViewport, type Selection, type ClipboardReadReply } from "../src/index.ts";
+import { Boundary, buildInfo, color, focus, Formatter, GhosttyError, key, loadLibrary, Mode, mouse, osc, paste, RenderState, Search, SelectionGesture, sgr, snapshot, Terminal, unicode, type GridRef, type Point, type Rgb, type ScrollViewport, type Selection, type ClipboardReadReply } from "../src/index.ts";
 import { native, type Library } from "../src/library.ts";
 
 const [library, helper, name] = process.argv.slice(-3) as [string, string, string];
@@ -43,6 +43,15 @@ function shrinkDuringWrite(size: number, shrink: (buffer: ArrayBuffer) => unknow
   terminal.onBell(() => { shrink(buffer); Bun.gc(true); });
   terminal.vtWrite(bytes);
   return `${bytes.length} left, screen ${firstLine(terminal)}`;
+}
+
+function shrinkUntil(size: number, shrink: (buffer: ArrayBuffer) => unknown): string {
+  const terminal = open(), buffer = new ArrayBuffer(size, { maxByteLength: size }), bytes = new Uint8Array(buffer);
+  bytes.set(new TextEncoder().encode("ab\x07"));
+  terminal.onBell(() => { shrink(buffer); Bun.gc(true); });
+  const result = attempt(() => terminal.vtWriteUntil(bytes, Boundary.OSC_START));
+  terminal.vtWrite("tail");
+  return `${result}, ${bytes.length} left, screen ${firstLine(terminal)}`;
 }
 
 const COLOR: Rgb = { r: 1, g: 2, b: 3 };
@@ -114,7 +123,13 @@ const changes = (terminal: Terminal): (() => unknown)[] => [
   () => terminal.paste("x"), () => { terminal.selection = null; }, () => { terminal.defaultCursorStyle = "bar"; }, () => { terminal.defaultCursorBlink = true; },
   () => { terminal.continuationMaxBytes = 1; }, () => { terminal.resizePullScrollback = false; }, () => terminal.onDesktopNotification(null),
   () => terminal.onClipboardWrite(null), () => terminal.onClipboardRead(null), () => { terminal.clipboardWriteMaxBytes = 1; },
+  () => terminal.vtWriteUntil(new Uint8Array(1), Boundary.GROUND), () => terminal.compress("incremental"),
+  () => terminal.onProgressReport(null), () => terminal.onProgramStatus(null), () => terminal.onSemanticPrompt(null), () => terminal.onResizeWindow(null),
+  () => terminal.onUnknownSequence(null), () => terminal.onEnquiry(null), () => terminal.onXtversion(null),
+  () => { terminal.titleReport = true; }, () => { terminal.terminfoName = "x"; }, () => { terminal.unknownMaxBytes = 1; }, () => { terminal.apcMaxBytes = 1; },
+  () => { terminal.xtChecksumReport = true; }, () => { terminal.xtChecksumExtension = 1; },
   // These do not change it, but they work on its insides.
+  () => terminal.continuation(),
   () => terminal.encodeSnapshot(),
   () => terminal.trackGridRef(ACTIVE), () => new Search(terminal), () => new SelectionGesture(terminal),
 ];
@@ -123,7 +138,8 @@ const PROPERTIES = [
   "cols", "rows", "widthPx", "heightPx", "cursorX", "cursorY", "isCursorVisible", "isCursorPendingWrap", "isCursorAtPrompt", "activeScreen",
   "isMouseTracking", "title", "pwd", "totalRows", "scrollbackRows", "scrollbackMaxBytes", "scrollbackMaxLines", "scrollbar", "viewportActive",
   "isVtGround", "didVtProcessingError", "fgColor", "colorPalette", "selection", "mouseShape", "kittyKeyboardFlags", "defaultCursorStyle", "defaultCursorBlink",
-  "continuationMaxBytes", "resizePullScrollback", "clipboardWriteMaxBytes",
+  "continuationMaxBytes", "resizePullScrollback", "clipboardWriteMaxBytes", "titleReport", "terminfoName", "unknownMaxBytes", "apcMaxBytes", "xtChecksumReport", "xtChecksumExtension",
+  "cursorSgrStyle", "mouseShiftCapture", "memoryUsage", "compressionActivity",
 ] as const satisfies readonly (keyof Terminal)[];
 
 const parts = (ref: GridRef): (() => unknown)[] => [() => ref.cell, () => ref.row, () => ref.style, () => ref.text, () => ref.hyperlinkUri];
@@ -144,8 +160,17 @@ const cases: Record<string, () => string> = {
     ].map(attempt).join();
   },
   "changes in every callback": () => {
-    const terminal = open(), results: string[] = [];
+    const terminal = open(), results: string[] = [], called = new Set<string>();
+    terminal.unknownMaxBytes = 10;
     const tryAll = (from: Terminal): void => { results.push(...changes(from).map(attempt)); };
+    const seen = (name: string) => (from: Terminal): null => { called.add(name); tryAll(from); return null; };
+    terminal.onProgressReport(seen("progress"));
+    terminal.onProgramStatus(seen("status"));
+    terminal.onSemanticPrompt(seen("prompt"));
+    terminal.onResizeWindow(seen("window"));
+    terminal.onUnknownSequence(seen("unknown"));
+    terminal.onEnquiry(seen("enquiry"));
+    terminal.onXtversion(seen("version"));
     terminal.onBell(tryAll);
     terminal.onTitleChanged(tryAll);
     terminal.onPtyWrite(tryAll);
@@ -162,7 +187,11 @@ const cases: Record<string, () => string> = {
     const cut = results.length;
     terminal.onPtyWrite(null);
     terminal.vtWrite("\x1b[c");
-    return `${cut} and ${results.length - cut}: ${[...new Set(results)].join()}`;
+    const second = results.length;
+    terminal.vtWrite("\x1b]9;4;1;50\x07\x1b]7501;state=working\x07\x1b]133;A\x07\x1b[8;5;5t\x1b_Zx\x1b\\\x05\x1b[>q");
+    terminal.onPtyWrite(() => {});
+    terminal.paste({ mimes: ["text/plain"], read: () => { seen("paste")(terminal); return "x"; } });
+    return `${[cut, second - cut, results.length - second].map((count) => count / changes(terminal).length).join()} times, ${[...called].join()}: ${[...new Set(results)].join()}`;
   },
   "what follows a terminal, in its callbacks": () => {
     const terminal = open("text"), results: string[] = [];
@@ -342,6 +371,8 @@ const cases: Record<string, () => string> = {
       closing((terminal) => new SelectionGesture(terminal).press(terminal.gridRef(ACTIVE), { position, get time() { terminal.close(); return 0; } })),
       closing((terminal) => terminal.trackGridRef({ space: "active", x: 0, get y() { terminal.close(); return 0; } })),
       closing((terminal) => { terminal.onPtyWrite(() => {}); return terminal.paste("x", { get allowUnsafe() { terminal.close(); return true; } }); }),
+      closing((terminal) => { terminal.onPtyWrite(() => {}); return terminal.paste({ get mimes() { terminal.close(); return ["text/plain"]; }, read: () => "x" }); }),
+      closing((terminal) => terminal.vtWriteUntil(Object.defineProperty(new Uint8Array(4), "length", { get: () => { terminal.close(); return 4; } }), Boundary.GROUND)),
     ].join();
   },
   "an event from inside another": () => {
@@ -404,6 +435,10 @@ const cases: Record<string, () => string> = {
       () => terminal.onPtyWrite(wrong("x")), () => terminal.onSize(wrong(5)),
       () => { terminal.continuationMaxBytes = -1; }, () => { terminal.continuationMaxBytes = wrong(null); }, () => { terminal.resizePullScrollback = wrong(1); }, () => terminal.onDesktopNotification(wrong({})),
       () => terminal.onClipboardRead(wrong(true)), () => terminal.onClipboardWrite(wrong(true)), () => { terminal.clipboardWriteMaxBytes = 0.5; }, () => { terminal.clipboardWriteMaxBytes = wrong(undefined); },
+      () => terminal.vtWriteUntil(new Uint8Array(1), 0), () => terminal.vtWriteUntil(new Uint8Array(1), 1 << 20), () => terminal.vtWriteUntil(wrong("text"), 1), () => terminal.compress(wrong("some")), () => terminal.onEnquiry(wrong("x")), () => terminal.onProgressReport(wrong({})),
+      () => { terminal.titleReport = wrong(1); }, () => { terminal.terminfoName = wrong(null); }, () => { terminal.unknownMaxBytes = -1; }, () => { terminal.unknownMaxBytes = wrong(null); }, () => { terminal.apcMaxBytes = 0.5; },
+      () => { terminal.xtChecksumReport = wrong("on"); }, () => { terminal.xtChecksumExtension = -1; },
+      () => terminal.paste(wrong(5)), () => terminal.paste("x", wrong(null)), () => terminal.paste("x", { location: wrong("nowhere") }), () => terminal.paste("x", { source: wrong("file") }), () => terminal.paste(wrong({ mimes: "text/plain", read: () => "x" })), () => terminal.paste(wrong({ mimes: ["text/plain"] })),
     ].map(attempt).join();
   },
   "bad answers to a size query": () => {
@@ -563,6 +598,8 @@ const cases: Record<string, () => string> = {
     return attempt(() => terminal.vtWrite(bytes));
   },
   "close in bell": () => inBell((terminal) => terminal.close()),
+  "small array shrunk while it is written until a boundary": () => shrinkUntil(1000, (buffer) => buffer.resize(0)),
+  "large array given away while it is written until a boundary": () => shrinkUntil(1_000_000, (buffer) => structuredClone(buffer, { transfer: [buffer] })),
   "write in bell": () => inBell((terminal) => terminal.vtWrite("x")),
   "resize in bell": () => inBell((terminal) => terminal.resize(5, 5)),
   "onBell in bell": () => inBell((terminal) => terminal.onBell(null)),
@@ -648,6 +685,31 @@ const longCases: Record<string, () => Promise<string>> = {
     await Bun.sleep(0);
     check(answers.length === 6 && written === 6 * text.length);
   }),
+  "5000 of everything a program can tell": () => memory(5000, (i) => {
+    using terminal = new Terminal(40, 10), state = new RenderState();
+    let told = 0, sent = 0;
+    const tell = (_: Terminal, what: object): void => { told += Object.keys(what).length > 0 ? 1 : 0; };
+    terminal.unknownMaxBytes = 1000;
+    terminal.continuationMaxBytes = 1000;
+    terminal.terminfoName = `name-${i}`;
+    state.overscan = { above: 3, below: 3 };
+    terminal.onPtyWrite((_, data) => { sent += data.length; });
+    terminal.onProgressReport(tell);
+    terminal.onProgramStatus(tell);
+    terminal.onSemanticPrompt(tell);
+    terminal.onResizeWindow(tell);
+    terminal.onUnknownSequence(tell);
+    terminal.onEnquiry(() => `answer ${i}`);
+    terminal.onXtversion(() => `version ${i}`);
+    const output = new TextEncoder().encode(`${"text\r\n".repeat(20)}\x1b]9;4;1;50\x07\x1b]7501;state=working:id=${i}\x07\x1b]133;A;aid=${i}\x07\x1b[8;5;5t\x1b_Z${"x".repeat(500)}\x1b\\\x05\x1b[>q\x1b[?1;2`);
+    const stop = terminal.vtWriteUntil(output, Boundary.OSC_START);
+    terminal.vtWrite(output.subarray(stop!.consumed - 2)); // From the ESC ] again.
+    const before = sent;
+    const pasted = terminal.paste({ mimes: ["text/html", "text/plain"], read: () => "x".repeat(5000) });
+    if (told !== 5 || before < 20 || sent - before !== 5000 || !pasted || terminal.continuation().length !== 6 || state.update(terminal).overscan.above !== 3) throw new Error(`wrong result: ${told} ${before} ${sent} ${terminal.continuation().length}`);
+    terminal.compress("full");
+    if (terminal.memoryUsage.primary.residentBytes === 0 || state.update(terminal).rows[0]!.id === 0n) throw new Error("wrong result");
+  }),
   "forgotten with a question open": async () => {
     const freed = countCalls("ghostty_terminal_free");
     const result = await memory(3000, () => {
@@ -727,6 +789,10 @@ const longCases: Record<string, () => Promise<string>> = {
     const result = await memory(5000, () => {
       const terminal = new Terminal(80, 24), state = new RenderState();
       terminal.onBell(() => terminal.resize(1, 1)); // Refers to its own terminal.
+      terminal.onEnquiry(() => `${terminal.cols}`);
+      terminal.onUnknownSequence(() => terminal.reset());
+      terminal.onPtyWrite(() => {});
+      terminal.paste({ mimes: ["text/plain"], read: () => `${terminal.cols}` });
       terminal.vtWrite("some text\r\n".repeat(30));
       state.update(terminal);
     });

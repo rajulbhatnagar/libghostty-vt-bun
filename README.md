@@ -10,6 +10,7 @@ Unofficial [Bun](https://bun.com) bindings for [libghostty-vt](https://lib.ghost
 - `Formatter`, `text()`, and `vt()`: export as text, escape sequences, or HTML
 - `key`, `mouse`, `focus`, and `paste`: turn what a person does into the bytes a program expects
 - `Selection`, `SelectionGesture`, and `Search`: select, copy, and find text, history included
+- Callbacks for progress, shell prompts, and what else programs tell a terminal
 - `encodeSnapshot()` and `snapshot`: save a whole terminal as bytes, and load it again. **Experimental**
 - `color`, `unicode`, `sgr`, `osc`, and `buildInfo`: colours, text widths, and single escape sequences, without a terminal
 
@@ -49,6 +50,29 @@ snapshot.clean(); // drawn: from here on, only new changes are reported
 - `snapshot.cursor` and `snapshot.colors` have what else a drawing needs.
 - Mistakes throw a `GhosttyError`, and its `code` says what kind. A terminal cannot be changed or closed inside its own callback.
 
+### Draw it yourself
+
+Most of a screen stays the same from one frame to the next, or only moves. So keep what you drew of each line:
+
+```ts
+const drawn = new Map<bigint, { data: Uint32Array; picture: Picture }>();
+renderState.overscan = { above: 1, below: 1 }; // more rows than fit, for scrolling by less than a row
+
+function frame() {
+  const snapshot = renderState.update(terminal);
+  if (snapshot.colors !== colors) drawn.clear(); // the theme changed
+  colors = snapshot.colors;
+  for (const row of snapshot.rows) {
+    let line = drawn.get(row.id); // the id stays with a line when it scrolls
+    if (line?.data !== row.data) drawn.set(row.id, (line = { data: row.data, picture: draw(row.data) }));
+    place(line.picture, row.y); // -1 is the row above the screen
+  }
+  snapshot.clean();
+}
+```
+
+**`row.data` is the same array for as long as nothing in the line changes.** After a scroll by one line, only that line has a new one. `row.selection` is not part of it, and neither is the cursor. Remove from `drawn` what is no longer in `snapshot.rows`.
+
 ### Run a program in it
 
 ```ts
@@ -60,6 +84,39 @@ terminal.onPtyWrite((_, data) => child.terminal?.write(data)); // programs ask q
 terminal.onTitleChanged(() => console.log(terminal.title));
 terminal.onDesktopNotification((_, { title, body }) => console.log(title, body));
 ```
+
+### What programs tell the terminal
+
+```ts
+terminal.onProgressReport((_, { state, progress }) => tab.setProgress(state, progress)); // a build at 40 %
+terminal.onSemanticPrompt((_, event) => console.log(event)); // a command starts, or ends with an exit code. The shell has to be set up for it
+terminal.onXtversion(() => "my-terminal 1.0"); // what to call yourself when a program asks
+```
+
+There are also `onProgramStatus`, `onResizeWindow`, `onEnquiry`, and `onUnknownSequence`, which needs `unknownMaxBytes` as well. **All of it is only what a program says.** Any program can, so do not act on it without a check.
+
+To stop at the end of a certain kind of sequence, for example to handle it before what comes next:
+
+```ts
+let rest = output; // a Uint8Array
+for (let stop; (stop = terminal.vtWriteUntil(rest, Boundary.OSC_END)) !== null; rest = rest.subarray(stop.consumed)) look(terminal);
+```
+
+To tell a program something it has not asked for now, `report` makes the bytes:
+
+```ts
+if (terminal.mode(Mode.COLOR_SCHEME_REPORT)) child.terminal?.write(report.encodeColorScheme("dark"));
+```
+
+### Memory
+
+```ts
+terminal.memoryUsage.primary.residentBytes;                       // what the main screen and its history take
+const step = () => { if (terminal.compress("incremental") === "pending") setTimeout(step, 10); };
+step(); // when the terminal is idle
+```
+
+This took 100,000 lines from 104 MB to 3 MB, in steps of less than half a millisecond. What is compressed is read as before. More output makes more to compress: `compressionActivity` changes then.
 
 ### History
 
@@ -133,6 +190,8 @@ terminal.paste(text); // goes out through onPtyWrite
 - Keys have the names of `KeyboardEvent.code` in a browser. A key that types something also needs that as `utf8`.
 - **On a Mac, Option with a letter sends the character it types,** not Alt and the letter, unless you call `setMacosOptionAsAlt(true)`. Command with a letter sends nothing. A program that asked for more detailed keys, as with the Kitty keyboard protocol, does get Command, and Option too unless it is in `consumedMods`. So keep your own shortcuts from the encoder.
 - **`paste` throws a `GhosttyError` with the code `"Rejected"` for text that could run a command**, and sends nothing. That is a line end, unless the program can tell a paste from typing. Ask the person, then use `{ allowUnsafe: true }`.
+
+- **To paste more than text,** such as an image, say what there is: `terminal.paste({ mimes: ["image/png", "text/plain"], read: (mime) => dataOf(mime) })`. A program that turned on paste events is told the kinds, and asks for one through `onClipboardRead`, where `granted` is then true. Every other program gets the text.
 
 ### The clipboard
 
@@ -222,7 +281,7 @@ bun test/bench.ts          # speed
 bun test/bench-snapshot.ts # speed and memory of saving and loading 64 MiB of history
 ```
 
-`build:library` makes two files in `prebuilds/<platform>/`: the library, and a small helper from [native/helper.c](native/helper.c). Bun cannot pass a C struct by value, and the helper does that for nine functions. The library is built from the libghostty-vt 1.1.0 source in about 3 minutes, after a check of its signature. For Windows it is the official file from the same signed release. None of these files is in git.
+`build:library` makes two files in `prebuilds/<platform>/`: the library, and a small helper from [native/helper.c](native/helper.c). Bun cannot pass a C struct by value, and the helper does that for eight functions and three callbacks. The library is built from the libghostty-vt 1.1.0 source in about 3 minutes, after a check of its signature. For Windows it is the official file from the same signed release. None of these files is in git.
 
 Without a name it builds for the machine it runs on, and one machine can build for all of them:
 

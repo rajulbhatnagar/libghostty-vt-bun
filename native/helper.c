@@ -1,6 +1,6 @@
 // Calls the libghostty-vt functions that take a struct by value, which Bun's FFI cannot pass.
 //
-// Each function here takes a pointer to the struct instead. It is not linked to the library: the first argument is
+// Each of the first functions here takes a pointer to the struct instead. It is not linked to the library: the first argument is
 // the address of the library's own function, so one library can be swapped for another without building this again.
 // `scripts/build-library.ts` compiles it against the library's headers, which is where the types below come from.
 #include <ghostty/vt.h>
@@ -46,23 +46,34 @@ EXPORT GhosttyResult helper_mouse_event_set_position(void* address, GhosttyMouse
   return TYPED(ghostty_mouse_event_set_position, address)(event, *position);
 }
 
-/** Gives the library the one text there is to paste, which `userdata` points to. */
-static bool read_text(void* userdata, GhosttyString mime, GhosttyWriter writer) {
-  (void)mime;
-  const GhosttyString* text = userdata;
-  return writer.write(writer.userdata, text->ptr, text->len);
+// The library's callbacks that return a struct by value, or are handed one. Bun cannot make those. So each one here is what
+// the library calls, and it calls one that Bun can make.
+
+/** What the userdata of a terminal points to. Each writes its answer to `out`, which starts out empty. */
+typedef struct {
+  void (*enquiry)(GhosttyTerminal terminal, GhosttyString* out);
+  void (*xtversion)(GhosttyTerminal terminal, GhosttyString* out);
+} Questions;
+
+EXPORT GhosttyString helper_enquiry(GhosttyTerminal terminal, void* userdata) {
+  GhosttyString answer = {0};
+  ((const Questions*)userdata)->enquiry(terminal, &answer);
+  return answer;
 }
 
-/** Pastes `text`. The library reads it through a callback that is handed structs by value, which Bun's FFI cannot take. */
-EXPORT GhosttyResult helper_terminal_paste(void* address, GhosttyTerminal terminal, const GhosttyString* text, bool allow_unsafe, bool* out_pasted) {
-  static const char plain[] = "text/plain";
-  const GhosttyString mime = {.ptr = (const uint8_t*)plain, .len = sizeof(plain) - 1};
-  GhosttyPaste paste = GHOSTTY_INIT_SIZED(GhosttyPaste);
-  paste.source = GHOSTTY_PASTE_SOURCE_TEXT;
-  paste.mimes = &mime;
-  paste.mimes_len = 1;
-  paste.reader.read = read_text;
-  paste.reader.userdata = (void*)text;
-  paste.allow_unsafe = allow_unsafe;
-  return TYPED(ghostty_terminal_paste, address)(terminal, &paste, out_pasted);
+EXPORT GhosttyString helper_xtversion(GhosttyTerminal terminal, void* userdata) {
+  GhosttyString answer = {0};
+  ((const Questions*)userdata)->xtversion(terminal, &answer);
+  return answer;
+}
+
+/** What the userdata of a paste points to. It writes the data of one kind to `out`. */
+typedef struct {
+  bool (*read)(const GhosttyString* mime, GhosttyString* out);
+} Contents;
+
+EXPORT bool helper_read_mime(void* userdata, GhosttyString mime, GhosttyWriter writer) {
+  GhosttyString data = {0};
+  if (!((const Contents*)userdata)->read(&mime, &data)) return false;
+  return data.len == 0 || writer.write(writer.userdata, data.ptr, data.len);
 }

@@ -31,6 +31,8 @@ const DESCRIBED_NUMBERS = new Set(["bool", "f32", "f64", "i8", "u8", "i16", "u16
 
 // Bindings always pass null for an allocator. The bits of the packed types are read from the loaded library, not from here.
 const LEFT_OUT = new Set(["GhosttyAllocator"]);
+// Enums of flags that a function takes as a plain number, so its parameters do not lead to them.
+const FLAGS: Readonly<Record<string, string>> = { ghostty_terminal_vt_write_until: "GhosttyTerminalBoundary" };
 
 /** The whole of src/generated.ts. */
 export function generate(surface: Surface, marks: ReadonlyMap<string, Mark>): string {
@@ -95,6 +97,7 @@ export function generate(surface: Surface, marks: ReadonlyMap<string, Mark>): st
       if (byValue(result)) fail("a function that returns a struct needs a design of its own");
       for (const { type } of [{ type: result }, ...params]) reach(type.replace(/^const |\*/g, "").trim());
     }
+    for (const [name] of chosen) reach(FLAGS[name]);
     const needsHelper = ({ params }: Function): boolean => params.some((param) => byValue(param.type));
     table(mark.toUpperCase(), `Functions marked "${mark}" in docs/SURFACE.md.`, chosen.filter(([, it]) => !needsHelper(it)).map(([name, it]) => row(name, it)));
     table(`${mark.toUpperCase()}_BY_VALUE`, `The rest of them. Each takes a struct by value, which Bun cannot pass, so here that struct is a pointer, for a C helper to follow.`,
