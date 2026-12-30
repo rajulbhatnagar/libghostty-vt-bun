@@ -25,7 +25,7 @@
 
 It does not change the public interface, but it settles it: nothing that reads a whole screen may make a library call per cell. The library loads from disk and from inside the program under AOT. Tests must run both ways.
 
-**Before publishing:** ask about the name (section 10). The licence is settled: MIT.
+**Settled before publishing:** the name (section 10), and the licence: MIT.
 
 **Done so far:** steps 1 to 5 and step 7. What building them changed in this plan is marked with the step, such as "step 1", below.
 
@@ -38,7 +38,7 @@ It does not change the public interface, but it settles it: nothing that reads a
 | 3 | Start fresh, or extend `libghostty-vt` on npm? | Fresh | Move someone else's code to 1.x, with their agreement |
 | 4 | Which platforms first? | Linux x64, Mac arm64, then the rest | Only step 4 moves |
 | 5 | One package, or one per platform? | **Decided: one per platform**, and a main one that lists them as optional dependencies (step 5). Most native packages on npm do it this way | - |
-| 6 | Package name | `libghostty-vt-bun`, free on npm today | Ask Ghostty first either way (section 10) |
+| 6 | Package name | **Decided:** `libghostty-vt-bun` | - |
 
 **Choice 2 is closer than it looks.** WebAssembly reads the screen as fast (20 us with the JIT, 48 us under AOT). It is one official file for every platform, needs no C, and a bad pointer is an ordinary error. With FFI, a bad pointer ends the whole Bun process. FFI's gain is feeding bytes: about twice as fast with the JIT and almost three times under AOT. WebAssembly still manages 67 MB/s or more. Pick FFI for heavy output, or WebAssembly if one crash would take down something important. The low-level calls sit behind one small module, so changing later is cheap.
 
@@ -277,7 +277,7 @@ Our own version numbers, from 0.1.0. A new library version is at least a minor r
 
 **Licence:** libghostty-vt is MIT, so its notice must ship with the files. So must the notices of the five projects compiled into it (Highway, simdutf, uucode, wuffs, translate-c), all permissive. Building showed more (step 5): parts of Zig, LLVM's C++ headers, and, on Windows, mingw-w64, and inside those projects Unicode data, a UTF-8 decoder, X.Org's colour names, key tables from Chromium and foot, and a piece of PyTorch. All are permissive too, and all are in [THIRD-PARTY-NOTICES.txt](../THIRD-PARTY-NOTICES.txt). A script checks the five against the list in the library's own source. Our own code is MIT too, in [LICENSE](../LICENSE).
 
-**Name:** the MIT licence does not cover it. The Ghostty name and marks [belong to Hack Club](https://mitchellh.com/writing/ghostty-non-profit), its non-profit home. No published rule on using the name was found. Default: say "unofficial" first, use no logo, and ask before publishing.
+**Name:** the MIT licence does not cover it. The Ghostty name and marks [belong to Hack Club](https://mitchellh.com/writing/ghostty-non-profit), its non-profit home. No published rule on using the name was found. The owner decided to keep `libghostty-vt-bun`: the README says "unofficial" first, and there is no logo (step 6).
 
 ## 11. Steps
 
@@ -290,7 +290,7 @@ Sizes are rough lines with tests, not counting generated code.
 | 3 | **Done.** Rest of the first release, with the helper | Every cell matches WebAssembly on recorded programs, and the round trip passes. Stale references throw | 1,000 planned, 2,800 as built |
 | 4 | **Done.** Other platforms, Mac arm64 first | Same tests on all eight, and a compiled program runs on each | 700 planned, 500 as built |
 | 5 | **Done.** Automation and packaging, nothing published | The packages install and work on a clean machine | 300 planned, 350 as built |
-| 6 | The release workflow is **done**. Left: settle section 10, then publish 0.1.0 | Every refusal is a test. The library's notices ship with its files, name question asked, and the owner approves on npm | 550 as built |
+| 6 | **Done** once 0.1.0 is approved on npm: the release workflow, and section 10 settled | Every refusal is a test. The library's notices ship with its files, the name is settled, and the owner approves on npm | 550 as built |
 | 7 | **Done, before 5 and 6.** Keys, mouse, paste, selection, search | A test drives `vim` using only this package. Every encoder matches WebAssembly. Stale selections throw | 900 planned, 3,000 as built |
 
 Stop after step 1 if the interface feels wrong.
