@@ -70,6 +70,8 @@ jobs:
           echo "$ZIG_SHA256  $ZIG.tar.xz" | sha256sum --check
           tar -xf "$ZIG.tar.xz" --directory "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/$ZIG" >> "$GITHUB_PATH"
+      - name: As for a release, on a commit with a version tag
+        run: git tag v0.0.1
       - run: bun run build:library ${{ matrix.platform }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

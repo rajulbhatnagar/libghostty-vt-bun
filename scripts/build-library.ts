@@ -65,7 +65,9 @@ await withFolder("library", async (work) => {
     const target = TARGETS[platform], [libraryFile, helperFile] = filesOf(platform) as [string, string];
     const own = join(work, platform), out = join(own, "out");
     mkdirSync(own);
-    const caches = { ZIG_GLOBAL_CACHE_DIR: join(work, "global-cache"), ZIG_LOCAL_CACHE_DIR: join(own, "cache") };
+    // The library's build asks git for its version. Its source has no repository of its own, so git would find this one, and the
+    // build stops when it sees one of our version tags. Git does not look for a repository from this folder upwards.
+    const env = { ZIG_GLOBAL_CACHE_DIR: join(work, "global-cache"), ZIG_LOCAL_CACHE_DIR: join(own, "cache"), GIT_CEILING_DIRECTORIES: work };
 
     // A DLL has its own name inside, so it is built under the final one. A Mac file would have its whole path, so it is told what to say.
     const helper = join(own, PLATFORMS[platform].helper);
@@ -74,7 +76,7 @@ await withFolder("library", async (work) => {
       [zig, "cc", "-shared", "-O2", "-Wall", "-Wextra", "-Werror", "-s", "-target", target, ...name,
         "-I", join(source, "include"), "-o", helper, join(root, "native", "helper.c")],
       own,
-      caches,
+      env,
     );
     install(helper, helperFile);
     if (options.helper) continue;
@@ -88,7 +90,7 @@ await withFolder("library", async (work) => {
       [zig, "build", "-Doptimize=ReleaseFast", `-Dtarget=${target}`, "-Dcpu=baseline", "-Dstrip=true",
         `-j${Math.min(16, availableParallelism())}`, "--system", `${source}-deps`, "--cache-dir", join(own, "cache"), "-p", out],
       source,
-      caches,
+      env,
     );
     install(join(out, "lib", platform.startsWith("darwin") ? `libghostty-vt.${VERSION}.dylib` : `libghostty-vt.so.${VERSION}`), libraryFile);
   }
