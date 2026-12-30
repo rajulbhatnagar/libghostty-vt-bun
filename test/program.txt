@@ -1,0 +1,5 @@
+hello 你好
+from a program
+{"bells":1,"bold":true,"fg":2}
+{"answers":["[2;15R"],"title":"title","history":3,"top":"h","view":"hello"}
+{"key":"^[[A","mouse":"^[[<0;1;1M","pasted":"asted","found":"program","word":"hello"}
