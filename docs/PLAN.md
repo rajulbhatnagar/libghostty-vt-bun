@@ -27,7 +27,7 @@ It does not change the public interface, but it settles it: nothing that reads a
 
 **Settled before publishing:** the name (section 10), and the licence: MIT.
 
-**Done so far:** steps 1 to 9. What building them changed in this plan is marked with the step, such as "step 1", below.
+**Done so far:** steps 1 to 10. What building them changed in this plan is marked with the step, such as "step 1", below.
 
 ## Choices for the owner
 
@@ -66,11 +66,11 @@ None makes this unnecessary. For text only, and if an old version is fine, `libg
 
 ## 3. What to bind
 
-216 functions, 87 enums, 63 structs, 31 callback types. **First 38, second 76, when someone asks 70, never 32.** [SURFACE.md](SURFACE.md) lists every one with the reason.
+216 functions, 87 enums, 63 structs, 31 callback types. **First 38, second 98, when someone asks 42, never 38.** [SURFACE.md](SURFACE.md) lists every one with the reason.
 
 - **First:** terminal, screen and cells, single cells anywhere in history, scrolling, export, modes, and four callbacks (replies, bell, title, size).
-- **Second:** keys, mouse, paste, selection, search, snapshot (step 8).
-- **When someone asks:** OSC and SGR parsing, images, colours.
+- **Second:** keys, mouse, paste, selection, search, snapshot (step 8), OSC and SGR parsing, colours, and widths (step 10).
+- **When someone asks:** images.
 - **Never:** custom allocators, streaming writers, WebAssembly-only calls.
 
 ## 4. How the code is made
@@ -130,6 +130,9 @@ formatter.format();
 | A decoder reads the caller's bytes, and lends out its terminal | It copies the bytes, and the terminal belongs to the caller from the start (step 8) | The library reads both until the last piece is loaded, and cannot tell whether they are still there |
 | Saving in the middle of an escape sequence is an invalid value | An error of its own, `"MidSequence"` (step 8) | It is the one failure that passes by itself, so a caller has to be able to tell |
 | A clipboard request is answered by calling `reply`, before the callback returns | The callback returns the answer, or a promise for it (step 9) | A person needs seconds to say yes, and a terminal server cannot stop for that |
+| An OSC command borrows from its parser, which needs a `reset` before the next sequence | A plain object, which stays good. `end()` resets by itself (step 10) | A borrowed one would be a stale reference |
+| An SGR parser is freed, and says at each step if it failed | It reads everything in `setParams`, so there is nothing to close (step 10) | A sequence has at most 24 parameters from a terminal |
+| Colours, palettes, and masks are types with methods | Functions on `{ r, g, b }` and arrays (step 10) | The rest of this package gives and takes those |
 | Custom allocators | Left out | Risk without gain |
 
 **Added:** `terminal.text()` for the visible screen and `terminal.vt()` for the one the program draws on, because a formatter includes all history by default. `row.data` gives the raw numbers for fast drawing.
@@ -160,6 +163,42 @@ formatter.format();
 - Whatever is not a clear yes is a no: nothing returned, an error, a rejected promise, a wrong value. The error for a wrong value never says what the value was.
 - `reset()` and `close()` drop what is open. Otherwise the next program in that terminal could get what the person allowed the last one.
 - An error from `onPtyWrite` is dropped when the answer came late. No call is there to throw it, and it would end the process.
+
+**Without a terminal (step 10).** A native terminal app that draws for itself would write this, so the interface was made from it:
+
+```ts
+import { buildInfo, color, osc, sgr, unicode } from "libghostty-vt-bun";
+
+// A theme, once: its 16 colours, and 240 more to go with them.
+const background = color.parse(theme.background), foreground = color.parse(theme.foreground);
+const base = color.defaultPalette().slice(0, 16);
+for (const line of theme.palette) {                          // "4=#81a2be"
+  const entry = color.parsePaletteEntry(line);
+  base[entry.index] = entry.color;
+}
+terminal.defaultColorPalette = color.generatePalette(background, foreground, { base });
+const isLight = color.perceivedLuminance(background) > 0.5;
+
+// While it draws, for a cell whose text can hardly be seen:
+if (color.contrast(text, behind) < 3) text = isLight ? black : white;
+
+// What an input method is composing is not in the terminal yet:
+for (const { text, width } of unicode.graphemes(composing)) {
+  draw(x, y, text);
+  x += width;
+}
+
+// A sequence of its own, or a line of a log:
+for (const attribute of new sgr.Parser().setParams("1;4:3")) apply(attribute);
+
+log(`libghostty-vt ${buildInfo.versionString()}, ${buildInfo.optimizeMode()}`);
+```
+
+- `contrast` is called for every cell, so it must not call the library. It is JavaScript, with the library's own numbers.
+- `graphemes` was added beside the Rust names. With `graphemeWidth` alone each caller would write the same loop.
+- A cluster of its own that takes up no cell, such as half a syllable, is dropped by a terminal, and what follows joins the cell before. `graphemes` gives it a width of 0. In 3,000 made-up texts without those, every cell was the same as in a terminal.
+- A terminal ignores a sequence that starts with a colon, has more than 24 parameters, or has a separator after the 24th. `setParams` throws for that text.
+- The other colours of a palette are mixed with fractions, and the native library and WebAssembly round about 1 in 200,000 numbers differently, by 1.
 
 **Kept, with a trap:** history has a line limit and a byte limit, and the smaller one wins. Raise both. The byte limit starts at 10,000, a few hundred rows. The line limit is rough: the library drops whole blocks, so a limit of 100 kept anywhere from 1 to 573 rows (step 3).
 
@@ -271,7 +310,22 @@ The library itself saves in 20 ms. The rest is making the array, and copying the
 | 1 MB, at once | 2.8 ms | 3.0 ms |
 | 1 MB, from a promise | 2.8 ms | 3.1 ms |
 
-Loading the library takes 2.9 ms where it took 2.6 ms, because it now looks up more functions.
+**What step 10 added:**
+
+| | JIT | AOT |
+|---|---:|---:|
+| `osc.Parser`, a title of 24 characters | 0.7 us | 1.4 us |
+| `sgr.Parser`, `1;4:3;38;2;255;128;0` | 0.9 us | 1.2 us |
+| `graphemes()`, 120 characters of ASCII | 2 us | 1.3 us |
+| `graphemes()`, 120 ideographs | 7 us | 10 us |
+| `graphemes()`, 60 family emoji | 6 us | 10 us |
+| `contrast()` | 0.01 to 0.03 us | 0.03 to 0.04 us |
+| `color.parse()` | 0.3 us | 0.4 us |
+| `generatePalette()` | 29 us | 30 us |
+
+The library takes an OSC sequence one byte at a time, so a long one is slow: about 25 MB/s under AOT. Loading takes as long as before.
+
+Loading the library takes 2.9 ms where it took 2.6 ms, since step 9, because it now looks up more functions.
 
 Step 1 is slower than the throwaway version because it does more: each row gets its own memory so that it never changes, bit positions come from the library, and coloured blanks and underline colours are read too. With those taken out, it was as fast.
 
@@ -300,6 +354,7 @@ A frame at 60 Hz is 16,700 us. The slowest case found was a screen full of famil
 - **A real program:** one test drives `vim` through a terminal process with nothing but this package, and checks the screen after each step (step 7). Not on Windows, whose console draws the screen again in its own way.
 - **Snapshots:** made by each library and loaded by the other, after every step of the recordings, with a long history, and cut off at any byte of made-up output (step 8).
 - **The clipboard:** every request, allowed and refused, at once and later, against the WebAssembly file, and each kind of sequence cut in two at every byte (step 9).
+- **Helpers:** what is JavaScript here against the native library for every value, and the rest against the WebAssembly file, with every SGR parameter and made-up sequences, and against what a terminal does with the same text (step 10).
 - **Round trip:** replay `vt()` into a second terminal and compare.
 - **Dropped: xterm.js (step 3).** It is another engine, so a difference would say something about Ghostty's engine, not about these bindings. The WebAssembly file finds every bindings bug it could.
 - **Memory and misuse:** thousands of terminals with callbacks, closed and forgotten. Each mistake in section 5 runs in its own process and must throw, not crash.
@@ -327,7 +382,7 @@ All have the licence and `THIRD-PARTY-NOTICES.txt`.
 - **Bun converts `src/` and writes the declarations,** so no other tool is needed. It converts for "node": for "bun" it turns `require` into a variable, and then `bun build --compile` leaves the native files out of the program without a word.
 - **The same bytes each time,** so packages from the workflow can be compared with one made here.
 
-Our own version numbers, from 0.1.0. A new library version is at least a minor release, and `libraryVersion` reports it. 1.0 waits for tests on every platform and one real user.
+Our own version numbers, from 0.1.0. A new library version is at least a minor release, and `buildInfo.versionString()` reports it. 1.0 waits for tests on every platform and one real user.
 
 ## 10. Before it can be public
 
@@ -350,5 +405,6 @@ Sizes are rough lines with tests, not counting generated code.
 | 7 | **Done, before 5 and 6.** Keys, mouse, paste, selection, search | A test drives `vim` using only this package. Every encoder matches WebAssembly. Stale selections throw | 900 planned, 3,000 as built |
 | 8 | **Done.** Snapshots, notifications, and two settings: `continuationMaxBytes`, `resizePullScrollback` | Snapshots load in WebAssembly and back, with every cell the same but for the links named in section 5. Damaged ones throw | 1,100 as built |
 | 9 | **Done.** The clipboard: `onClipboardWrite`, `onClipboardRead`, `clipboardWriteMaxBytes` | A person can be asked first. The answers are the same bytes as WebAssembly's. Late, second, and wrong answers do no harm | 850 as built |
+| 10 | **Done.** Without a terminal: `osc`, `sgr`, `unicode`, `color`, `buildInfo` | The same answers as WebAssembly. What is JavaScript is the same as the library to the last bit | 1,150 as built |
 
 Stop after step 1 if the interface feels wrong.

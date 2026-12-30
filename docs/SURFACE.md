@@ -13,15 +13,15 @@ Counted from the libghostty-vt 1.1.0 headers: **216 functions, 87 enums, 63 stru
 | Search | 10 | 0 | 10 | 0 | 0 | Finding text in history. |
 | Key, mouse, focus and paste input | 44 | 0 | 32 | 0 | 12 | Driving a program needs it. The getters are never bound: they return what JavaScript just set. |
 | Replies: colour scheme, size, modes | 3 | 0 | 0 | 3 | 0 | Stand-alone encoders. A terminal writes these replies itself, but colour scheme and size only once their callbacks are set. Reading and setting modes is in the first release through `terminal_get` and `terminal_set`. |
-| OSC and SGR parsing | 17 | 0 | 0 | 15 | 2 | For programs with no terminal. Bind if someone asks. |
+| OSC and SGR parsing | 17 | 0 | 12 | 0 | 5 | For a sequence without a terminal around it. The 5 are for languages that cannot read a struct, or not needed because every attribute is read at once. |
 | Snapshot | 12 | 0 | 8 | 1 | 3 | Saving a terminal and loading it again. Marked experimental: the byte format may change in any release. |
 | Kitty graphics | 17 | 0 | 0 | 17 | 0 | Useless without a renderer. Bind if someone asks. |
-| Colour and Unicode helpers | 13 | 0 | 0 | 13 | 0 | Width lookup is handy. The rest is easy in JavaScript. |
+| Colour and Unicode helpers | 13 | 0 | 10 | 0 | 3 | Themes, palettes, contrast, and how wide text is. Two are plain JavaScript here, because that is faster. |
 | System hooks | 2 | 0 | 0 | 2 | 0 | Log and PNG hooks. Process-wide settings, so they need care. |
 | Version and layout manifest | 4 | 3 | 0 | 0 | 1 | Load-time checks depend on these. |
 | Allocator | 2 | 0 | 0 | 0 | 2 | Never. A JavaScript allocator called from native code adds risk and gains nothing. The caller-buffer calls avoid `ghostty_free`. |
 | WebAssembly only | 5 | 0 | 0 | 0 | 5 | Never. Not in the native library. |
-| **Total** | **216** | **38** | **76** | **70** | **32** | |
+| **Total** | **216** | **38** | **98** | **42** | **38** | |
 
 ## Callbacks
 
@@ -64,14 +64,35 @@ The interface follows [libghostty-rs](https://github.com/uzaaft/libghostty-rs) 0
 | `on_clipboard_write`, `on_clipboard_read`, `clipboard_write_max_bytes`. `ClipboardWrite`, `ClipboardRead`, `ClipboardContent`, `ClipboardReplyContent`, `ClipboardReadReply`, `ClipboardLocation` | `onClipboardWrite`, `onClipboardRead`, `clipboardWriteMaxBytes`, and the same names. The callback returns its answer, or a promise for one, where Rust calls `reply` | Second |
 | `encode_snapshot`. `snapshot::Decoder`: `decode`, `ready`, `set_max_continuation_bytes`, `set_retain_continuation`, `set_compress_history_enabled` | `encodeSnapshot`. `snapshot.Decoder`: `decode`, `ready`, and the properties `maxContinuationBytes`, `retainContinuation`, `compressHistory` | Second, experimental |
 | `snapshot::IncrementalDecoder`: `terminal`, `next`, `source_offset`, `history_rows_primary`, `history_rows_alternate`. `Progress` | The same names. What `next` returns is a plain object, with `kind` `"page"` or `"image"` | Second, experimental |
-| `osc`, `sgr`, `kitty`, `unicode`, `color` | The same names | When someone asks |
+| `osc::Parser`: `next_byte`, `end`, `reset`. `CommandType`, `Terminator`. The option `UnknownMaxBytes` | The same names. `unknownMaxBytes` is a property. What `end` returns is a plain object with a `kind`, and the parser is then ready for the next sequence | Second |
+| `sgr::Parser`: `set_params`, `next`, `reset`. `Attribute`, `Unknown` | The same names. Attributes are plain objects with a `kind`. The parser can be used in a `for` loop, and has nothing to close | Second |
+| `unicode::codepoint_width`, `grapheme_width` | `unicode.codepointWidth`, `graphemeWidth`, which takes a string | Second |
+| `Rgb::parse`, `parse_x11_color`, `luminance`, `perceived_luminance`, `contrast`. `X11ColorNames` | `color.parse`, `parseX11Color`, `luminance`, `perceivedLuminance`, `contrast`, `x11ColorNames()`, all functions, because a colour is a plain object here | Second |
+| `Palette`: `default`, `parse_palette_entry`, `generate`. `PaletteIndex`, `PaletteMask` | `color.defaultPalette`, `parsePaletteEntry`, `generatePalette`, `PaletteIndex`. A palette is an array, and the mask a list of numbers, `skip` | Second |
+| `build_info`: `supports_simd`, `optimize_mode`, `version_string` and the rest. `Feature::is_supported` | `buildInfo`, the same names. `isSupported(feature)` | First |
+| `kitty` | The same name | When someone asks |
 | `alloc`, `get_multi` | None | Never |
 
-**In the first release, but not used so far (step 3):** `cell_get`, because cells are decoded here from the bits they are packed in, `render_state_set`, which sets a dirty mark that `clean()` handles and rows to read beyond the screen, and `build_info`.
+**In the first release, but not used so far (step 3):** `cell_get`, because cells are decoded here from the bits they are packed in, `render_state_set`, which sets a dirty mark that `clean()` handles and rows to read beyond the screen.
 
 **In the second release, but not used (step 7):** `selection_gesture_get_multi` and `search_get_multi`, which save nothing here, and `key_event_free`, `mouse_event_free`, and `selection_gesture_event_free`, because one native event of each kind serves the whole process.
 
 **Snapshots (step 8):** `snapshot_decoder_get_multi` would save nothing here. `snapshot_decoder_new` reads from a callback, and would let the history load while its bytes are still arriving. It has to answer at once, so it would block until they do. Here `ready()` needs only the first part, and `next()` all of it.
+
+**Parsers and helpers without a terminal (step 10).** Whatever gives exactly the same answer in JavaScript and is faster there, is JavaScript. One call, with the time for making its arguments:
+
+| | Library, JIT | Here, JIT | Library, AOT | Here, AOT | So |
+|---|---:|---:|---:|---:|---|
+| `contrast` | 206 ns | 9 ns | 250 ns | 38 ns | JavaScript. `color_contrast` is never bound |
+| `luminance` | 69 ns | 5 ns | 87 ns | 17 ns | JavaScript, with 768 numbers that the library gives at the first use. Worked out with `Math.pow`, 80 of the 256 greys and pure colours had another last digit |
+| `perceivedLuminance` | 13 ns | 12 ns | 38 ns | 23 ns | JavaScript. `color_perceived_luminance` is never bound |
+| `codepointWidth`, ASCII | 6 ns | 7 ns | 32 ns | 7 ns | JavaScript for ASCII |
+| `codepointWidth`, the rest | 6 ns | 11 ns | 32 ns | 40 ns | The library. Its tables change with Unicode |
+
+- The first three are the library's to the last bit, for all 16,777,216 colours, and `contrast` for 200,000 pairs. Widths are compared for every code point.
+- Everything else calls the library: OSC, SGR, clusters, reading colours, and palettes. Their rules are long, and may change with a version.
+- **Never:** `sgr_reset`, because `setParams` reads all the attributes at once, so no memory is left to free. `sgr_attribute_tag`, `sgr_attribute_value`, `sgr_unknown_full`, `sgr_unknown_partial`, and `color_rgb_get`, which read a struct for languages that cannot.
+- **Not in the library:** what is in most OSC sequences. It gives the title and the unknown ones, and for the others only which kind they are. A terminal has the rest.
 
 **Values of a terminal that are not bound yet:** Kitty images and checksum reports wait for a user. Memory use is read inside `encodeSnapshot()`, and has no property.
 
@@ -79,7 +100,7 @@ The interface follows [libghostty-rs](https://github.com/uzaaft/libghostty-rs) 0
 
 **Left out of `snapshot.cursor`:** `passwordInput`. The library only repeats what the program around it has told it, and version 1.1.0 has no call to tell it, so it would always be false.
 
-**Names that differ from libghostty-rs:** `IncrementalDecoder` has no `into_terminal`: its `terminal` is yours from the start. `readyLength(bytes)` is added, for where the part that `ready()` needs ends. `Mode` also has `WIN32_INPUT`. `Formatter` has `selection` as a setting. `Key` has the names of `KeyboardEvent.code`: `"KeyA"`, `"ArrowUp"`. `terminal.paste` takes text, not a clipboard with several kinds of data. `gridRef(point)` takes `{ space, x, y }` in one object. `scrollViewport` takes `"top"`, `"bottom"`, `{ delta }`, `{ row }`, or `{ deltaPrompt }`.
+**Names that differ from libghostty-rs:** `osc.Parser` also has `nextBytes`, for a whole piece at once. `sgr.Parser.setParams` also takes text, `"1;4:3"`, and splits it as a terminal does. `unicode.graphemes` is added: text piece by piece. `IncrementalDecoder` has no `into_terminal`: its `terminal` is yours from the start. `readyLength(bytes)` is added, for where the part that `ready()` needs ends. `Mode` also has `WIN32_INPUT`. `Formatter` has `selection` as a setting. `Key` has the names of `KeyboardEvent.code`: `"KeyA"`, `"ArrowUp"`. `terminal.paste` takes text, not a clipboard with several kinds of data. `gridRef(point)` takes `{ space, x, y }` in one object. `scrollViewport` takes `"top"`, `"bottom"`, `{ delta }`, `{ row }`, or `{ deltaPrompt }`.
 
 Snapshots, rows and cells are copies that never change, so they are safe to keep. In Rust a row is valid until the next `update()`.
 
@@ -131,8 +152,8 @@ Names without the `ghostty_` prefix. The low-level code is generated for the fir
 
 **OSC and SGR parsing**
 
-- Later: `osc_new`, `osc_free`, `osc_reset`, `osc_set`, `osc_next`, `osc_end`, `osc_command_type`, `osc_command_data`, `sgr_new`, `sgr_free`, `sgr_reset`, `sgr_set_params`, `sgr_next`, `sgr_attribute_tag`, `sgr_attribute_value`
-- Never: `sgr_unknown_full` (H), `sgr_unknown_partial` (H)
+- Second: `osc_new`, `osc_free`, `osc_reset`, `osc_set`, `osc_next`, `osc_end`, `osc_command_type`, `osc_command_data`, `sgr_new`, `sgr_free`, `sgr_set_params`, `sgr_next`
+- Never: `sgr_reset`, `sgr_attribute_tag`, `sgr_attribute_value`, `sgr_unknown_full` (H), `sgr_unknown_partial` (H)
 
 **Snapshot**
 
@@ -146,7 +167,8 @@ Names without the `ghostty_` prefix. The low-level code is generated for the fir
 
 **Colour and Unicode helpers**
 
-- Later: `color_rgb_get`, `color_parse_x11`, `color_parse`, `color_parse_palette_entry`, `color_palette_default`, `color_palette_generate`, `color_luminance`, `color_perceived_luminance`, `color_contrast`, `color_x11_names`, `color_x11_name_count`, `unicode_codepoint_width`, `unicode_grapheme_width`
+- Second: `color_parse_x11`, `color_parse`, `color_parse_palette_entry`, `color_palette_default`, `color_palette_generate`, `color_luminance`, `color_x11_names`, `color_x11_name_count`, `unicode_codepoint_width`, `unicode_grapheme_width`
+- Never: `color_rgb_get`, `color_perceived_luminance`, `color_contrast`
 
 **System hooks**
 

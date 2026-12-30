@@ -1,7 +1,7 @@
 // Every mistake runs in a process of its own, because the failure to look for is the process ending.
 // Usage: misuse.ts <library> <helper> <case>. Prints what the case came to.
 import { dlopen, ptr, type Pointer } from "bun:ffi";
-import { focus, Formatter, GhosttyError, key, loadLibrary, Mode, mouse, paste, RenderState, Search, SelectionGesture, snapshot, Terminal, type GridRef, type Point, type Rgb, type ScrollViewport, type Selection, type ClipboardReadReply } from "../src/index.ts";
+import { buildInfo, color, focus, Formatter, GhosttyError, key, loadLibrary, Mode, mouse, osc, paste, RenderState, Search, SelectionGesture, sgr, snapshot, Terminal, unicode, type GridRef, type Point, type Rgb, type ScrollViewport, type Selection, type ClipboardReadReply } from "../src/index.ts";
 import { native, type Library } from "../src/library.ts";
 
 const [library, helper, name] = process.argv.slice(-3) as [string, string, string];
@@ -272,6 +272,61 @@ const cases: Record<string, () => string> = {
       () => { search.needle = "x"; }, () => search.feed(), () => search.tick(), () => search.run(), () => search.status, () => search.totalMatches, () => search.selectNext(), () => search.selectedMatch, () => search.matches(), () => { search.scroll = "none"; },
       () => gesture.release(null), () => gesture.deepPress(), () => gesture.reset(), () => gesture.clickCount, () => gesture.anchor,
     ].map(attempt)].join();
+  },
+  "helpers after close": () => {
+    const parser = new osc.Parser();
+    parser.unknownMaxBytes = 10;
+    parser.nextBytes("7400;unfinished");
+    const closing = [attempt(() => parser.close()), attempt(() => parser.close()), attempt(() => parser[Symbol.dispose]())];
+    return [...closing, ...[
+      () => parser.nextByte(1), () => parser.nextBytes("x"), () => parser.nextBytes(""), () => parser.end(7), () => parser.reset(), () => parser.unknownMaxBytes, () => { parser.unknownMaxBytes = 1; },
+    ].map(attempt)].join();
+  },
+  "values that close a parser while they are read": () => {
+    const closing = (use: (parser: osc.Parser, bytes: Uint8Array) => void): string => {
+      const parser = new osc.Parser(), bytes = new Uint8Array(4);
+      Object.defineProperty(bytes, "length", { get: () => { parser.close(); return 1e9; } });
+      Object.defineProperty(bytes, Symbol.iterator, { value: function* () { parser.close(); yield 1; } });
+      use(parser, bytes);
+      return attempt(() => parser.end(7));
+    };
+    return [
+      closing((parser, bytes) => parser.nextBytes(bytes)), // Which runs neither of these.
+      closing((parser, bytes) => { attempt(() => parser.nextBytes(new Proxy(bytes, {}))); }),
+    ].join();
+  },
+  "bad values for helpers": () => {
+    const wrong = (value: unknown) => value as never, parser = new osc.Parser(), sequence = new sgr.Parser();
+    return [
+      () => parser.nextByte(256), () => parser.nextByte(-1), () => parser.nextByte(wrong("x")), () => parser.nextBytes(wrong(null)), () => parser.nextBytes(wrong([1])), () => parser.end(wrong(undefined)), () => parser.end(300),
+      () => { parser.unknownMaxBytes = -1; }, () => { parser.unknownMaxBytes = wrong("1"); }, () => { parser.unknownMaxBytes = Infinity; },
+      () => sequence.setParams(wrong(null)), () => sequence.setParams(wrong(5)), () => sequence.setParams([65_536]), () => sequence.setParams([1.5]), () => sequence.setParams(wrong(["1"])), () => sequence.setParams([1], "x"), () => sequence.setParams([1], ";;"),
+      () => sequence.setParams([1], wrong(5)), () => sequence.setParams("1", ";"), () => sequence.setParams("1 2"), () => sequence.setParams(":1"),
+      () => unicode.codepointWidth(-1), () => unicode.codepointWidth(0x110000), () => unicode.codepointWidth(wrong("a")), () => unicode.graphemeWidth(wrong(undefined)), () => unicode.graphemeWidth("a", 2), () => unicode.graphemeWidth("a", -1), () => [...unicode.graphemes(wrong(5))],
+      () => color.parse(wrong(undefined)), () => color.parse("nope"), () => color.parseX11Color("#fff"), () => color.parsePaletteEntry("256=#fff"), () => color.luminance(wrong(null)), () => color.luminance({ r: 256, g: 0, b: 0 }), () => color.perceivedLuminance(wrong({ r: 0 })), () => color.contrast(COLOR, wrong("#fff")),
+      () => color.generatePalette(wrong(null), COLOR), () => color.generatePalette(COLOR, wrong(undefined)), () => color.generatePalette(COLOR, COLOR, wrong(null)), () => color.generatePalette(COLOR, COLOR, { base: [] }), () => color.generatePalette(COLOR, COLOR, { base: wrong(null) }), () => color.generatePalette(COLOR, COLOR, { base: Array(255).fill(COLOR) }),
+      () => color.generatePalette(COLOR, COLOR, { skip: [256] }), () => color.generatePalette(COLOR, COLOR, { skip: wrong(5) }), () => color.generatePalette(COLOR, COLOR, { harmonious: wrong(1) }), () => buildInfo.isSupported(wrong("everything")), () => buildInfo.isSupported(wrong(undefined)),
+    ].map(attempt).join();
+  },
+  "colors that a library is built without": () => {
+    const library = native() as { symbols: Library["symbols"] };
+    library.symbols = { ...library.symbols, ghostty_build_info: ((_: number, out: Uint8Array) => { out[0] = 0; return 0; }) as Library["symbols"]["ghostty_build_info"] };
+    return [() => color.defaultPalette(), () => color.generatePalette(COLOR, COLOR), () => color.x11ColorNames(), () => color.luminance(COLOR), () => color.contrast(COLOR, COLOR)].map(attempt).join();
+  },
+  "helpers in every callback": () => {
+    const terminal = open(), parser = new osc.Parser(), sequence = new sgr.Parser(), results: string[] = [];
+    const tryAll = (): void => {
+      parser.nextBytes("2;inside");
+      const command = parser.end(7), [first] = sequence.setParams("38;5;9");
+      results.push(JSON.stringify([command, first, unicode.graphemeWidth("\u4f60"), color.parse("red"), color.generatePalette(COLOR, COLOR).length, color.contrast(COLOR, COLOR), buildInfo.versionString()]));
+    };
+    terminal.onBell(tryAll);
+    terminal.onTitleChanged(tryAll);
+    terminal.onPtyWrite(tryAll);
+    terminal.onSize(() => { tryAll(); return null; });
+    terminal.onClipboardWrite(() => { tryAll(); return true; });
+    terminal.vtWrite("\x07\x1b]2;x\x07\x1b[6n\x1b[18t\x1b]52;c;eA==\x07\x1b[1mend");
+    return `${results.length} times ${[...new Set(results)].join()}, then ${firstLine(terminal)}`;
   },
   "events that close things while they are read": () => {
     const position = { x: 0, y: 0 }, closing = (use: (terminal: Terminal, encoder: key.Encoder, pointer: mouse.Encoder) => unknown): string => {
@@ -638,6 +693,28 @@ const longCases: Record<string, () => Promise<string>> = {
     if (keys.encode({ key: "Enter" }).length !== 1 || search.totalMatches !== 30 || gesture.clickCount !== 1 || !terminal.paste("x") || terminal.selection.text() !== "line") throw new Error("wrong result");
     if (!formatter.format().startsWith("line") || terminal.gridRef(ACTIVE).cell.fgColor === null || terminal.vt() === "") throw new Error("wrong result");
   }),
+  "50000 uses of the helpers": () => memory(50_000, (i) => {
+    using parser = new osc.Parser();
+    parser.unknownMaxBytes = 5000;
+    parser.nextBytes(`7400;${"x".repeat(2000)}`);
+    const unknown = parser.end(7);
+    parser.nextBytes(`2;title ${i}`);
+    const title = parser.end(0x5c);
+    parser.nextBytes("7400;closed in the middle of this one".repeat(50));
+    const found = [...new sgr.Parser().setParams("1;4:3;38;2;1;2;3;999")];
+    if (unknown.kind !== "unknown" || unknown.content.length !== 2005 || title.kind !== "changeWindowTitle" || title.title !== `title ${i}` || found.length !== 4) throw new Error("wrong result");
+    if ([...unicode.graphemes("e\u0301\u4f60\u{1f468}\u200d\u{1f469}")].length !== 3 || color.parse("#fff").r !== 255 || (i % 50 === 0 && color.x11ColorNames().length < 700)) throw new Error("wrong result");
+    if (i % 10 === 0) color.generatePalette(COLOR, COLOR, { skip: [20] });
+  }),
+  "forgotten parsers": async () => {
+    const freed = countCalls("ghostty_osc_free");
+    const result = await memory(3000, () => {
+      const parser = new osc.Parser();
+      parser.unknownMaxBytes = 100_000;
+      parser.nextBytes(`7400;${"x".repeat(5000)}`);
+    });
+    return JSON.stringify({ ...JSON.parse(result), freed: freed() });
+  },
   "5000 snapshots": () => memory(5000, (i) => {
     using terminal = open(`\x1b[3${i % 8}mline ${i}\r\n`.repeat(30));
     const bytes = terminal.encodeSnapshot();

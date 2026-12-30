@@ -67,6 +67,11 @@ describe.each(["JIT", "AOT"] as const)("in its own process, %s", (mode) => {
     ["bad events", Array(38).fill("InvalidValue").join()],
     ["bad gestures", Array(21).fill("InvalidValue").join()],
     ["other objects after close", ["no error", ...Array(26).fill("Closed")].join()],
+    ["helpers after close", ["no error", "no error", "no error", ...Array(7).fill("Closed")].join()],
+    ["values that close a parser while they are read", "no error,Closed"],
+    ["bad values for helpers", Array(47).fill("InvalidValue").join()],
+    ["colors that a library is built without", Array(5).fill("Unsupported").join()],
+    ["helpers in every callback", '5 times [{"kind":"changeWindowTitle","title":"inside"},{"kind":"fg256","index":9},{"length":1,"width":2},{"r":255,"g":0,"b":0},256,1,"1.1.0"], then end'],
     ["events that close things while they are read", Array(7).fill("Closed").join()],
     ["an event from inside another", "[A a [65;30;97;1;0;1_"],
     ["snapshots after close", "36 Closed, no error, alternate"],
@@ -104,6 +109,19 @@ describe.each(["JIT", "AOT"] as const)("in its own process, %s", (mode) => {
     const { before, after } = JSON.parse(outcome("5000 clipboard questions").out);
     console.log(`${mode}: ${before} MB before 5,000 terminals with clipboard questions, ${after} MB after`);
     expect(after - before).toBeLessThan(15);
+  }, 60_000);
+
+  test("50,000 uses of the helpers do not grow memory", () => {
+    const { before, after } = JSON.parse(outcome("50000 uses of the helpers").out);
+    console.log(`${mode}: ${before} MB before 50,000 uses of the helpers, ${after} MB after`);
+    expect(after - before).toBeLessThan(15);
+  }, 60_000);
+
+  test("forgotten parsers are freed", () => {
+    const { before, after, freed } = JSON.parse(outcome("forgotten parsers").out);
+    console.log(`${mode}: ${freed} of 3,500 forgotten parsers freed, ${before} MB before, ${after} MB after`);
+    expect(freed).toBeGreaterThan(3400);
+    expect(after - before).toBeLessThan(30);
   }, 60_000);
 
   test("terminals forgotten with a clipboard question open are freed", () => {

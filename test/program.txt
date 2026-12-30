@@ -5,3 +5,4 @@ from a program
 {"key":"^[[A","mouse":"^[[<0;1;1M","pasted":"asted","found":"program","word":"hello"}
 {"loaded":"title","same":true,"usable":true,"end":true}
 {"copied":"written","clipboard":["]52;c;Y29waWVk\u0007","]52;p;Y29waWVk\u0007"]}
+{"osc":{"kind":"changeWindowTitle","title":"parsed"},"sgr":["bold","underline"],"widths":[1,2],"parsed":{"r":255,"g":128,"b":0},"contrast":21,"made":256,"library":"1.1.0"}

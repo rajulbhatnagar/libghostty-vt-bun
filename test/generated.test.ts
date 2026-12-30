@@ -10,7 +10,7 @@ const about = dlopen(library, { ghostty_type_json: FIRST.ghostty_type_json, ghos
 const { types } = JSON.parse(String(about.ghostty_type_json())) as { types: Record<string, Type> };
 
 /** The tables that describe a type, by the type's name. */
-const { MAJOR, MINOR, FIRST: _1, FIRST_BY_VALUE, SECOND: _2, SECOND_BY_VALUE, CALLBACKS, MODE, DA, MODS, KITTY_KEY, FORMATTER, ...tables } = generated;
+const { MAJOR, MINOR, FIRST: _1, FIRST_BY_VALUE, SECOND: _2, SECOND_BY_VALUE, CALLBACKS, MODE, COLOR_NAMED, DA, MODS, KITTY_KEY, FORMATTER, ...tables } = generated;
 
 test("every number is what the loaded library reports", () => {
   expect(String(about.ghostty_version()).startsWith(`${MAJOR}.${MINOR}.`)).toBe(true);
@@ -32,7 +32,7 @@ test("the loaded library has every function", () => {
   const byValue = Object.fromEntries(Object.keys({ ...FIRST_BY_VALUE, ...SECOND_BY_VALUE }).map((name) => [name, { args: [], returns: "void" as const }]));
   const all = { ...FIRST, ...SECOND, ...byValue };
   expect(Object.keys(dlopen(library, all).symbols).sort()).toEqual(Object.keys(all).sort());
-  expect(Object.keys(all).length).toBe(38 + 76);
+  expect(Object.keys(all).length).toBe(38 + 98);
 });
 
 test("the packed names in Row.data follow the library's order", () => {
@@ -45,6 +45,11 @@ test("the packed names in Row.data follow the library's order", () => {
 test("modes are packed as the headers do it", () => {
   expect([MODE.INSERT, MODE.CURSOR_KEYS, MODE.BRACKETED_PASTE]).toEqual([0x8004, 1, 2004]);
   expect(DA.CONFORMANCE_VT220).toBe(62);
+});
+
+test("the named colors are where the headers put them", () => {
+  expect(Object.keys(COLOR_NAMED).slice(0, 8)).toEqual(["BLACK", "RED", "GREEN", "YELLOW", "BLUE", "MAGENTA", "CYAN", "WHITE"]);
+  expect(Object.values<number>(COLOR_NAMED)).toEqual(Array.from({ length: 16 }, (_, i) => i));
 });
 
 test("flags have the values the headers give", () => {

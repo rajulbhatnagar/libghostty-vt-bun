@@ -98,9 +98,9 @@ export function packColors(colors: readonly Rgb[], name: string): Uint8Array {
   return packed;
 }
 
-export function packPalette(colors: readonly Rgb[]): Uint8Array {
+export function packPalette(colors: readonly Rgb[], name = "defaultColorPalette"): Uint8Array {
   if (!Array.isArray(colors) || colors.length !== PALETTE_LENGTH) throw new GhosttyError("InvalidValue", `a palette is an array of ${PALETTE_LENGTH} colors`);
-  const packed = packColors(colors as readonly Rgb[], "defaultColorPalette");
+  const packed = packColors(colors as readonly Rgb[], name);
   if (packed.length !== PALETTE_LENGTH * ColorRgb.SIZE) throw new GhosttyError("InvalidValue", "the palette changed while it was read");
   return packed;
 }
